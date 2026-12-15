@@ -140,9 +140,11 @@ static RECT TabRect(HWND h, int i, int stripH) {
     return r;
 }
 static RECT CloseRect(HWND h, const RECT& tab, int stripH) {
+    (void)stripH;
     int sz = Strip_Scaled(h, 18);
     int m = Strip_Scaled(h, 4);
-    RECT r = {tab.right - sz - m, stripH / 2 - sz / 2, tab.right - m, stripH / 2 + sz / 2};
+    int cy = (tab.top + tab.bottom) / 2;  // center on the tab, not the strip
+    RECT r = {tab.right - sz - m, cy - sz / 2, tab.right - m, cy + sz / 2};
     return r;
 }
 static RECT PlusRect(HWND h, StripCtx* c, int stripH) {
@@ -232,9 +234,20 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
             RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, d2, d2);
             SelectObject(hdc, ob2); SelectObject(hdc, op2);
             DeleteObject(hb); DeleteObject(hp);
-            DrawX(hdc, cr, RGB(0xFF,0xFF,0xFF), Strip_Scaled(hwnd, 4), penW);
+            DrawX(hdc, cr, RGB(0xFF,0xFF,0xFF), Strip_Scaled(hwnd, 3), penW);
         } else {
-            DrawX(hdc, cr, active ? fg : fgMuted, Strip_Scaled(hwnd, 4), penW);
+            if (hover || active) {  // subtle pill so the X reads as a button
+                COLORREF pill = Shift(fill, dark ? 14 : -14);
+                HBRUSH hb = CreateSolidBrush(pill);
+                HPEN hp = CreatePen(PS_SOLID, 1, pill);
+                HGDIOBJ ob2 = SelectObject(hdc, hb);
+                HGDIOBJ op2 = SelectObject(hdc, hp);
+                int d2 = Strip_Scaled(hwnd, 10);
+                RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, d2, d2);
+                SelectObject(hdc, ob2); SelectObject(hdc, op2);
+                DeleteObject(hb); DeleteObject(hp);
+            }
+            DrawX(hdc, cr, (active || hover) ? fg : fgMuted, Strip_Scaled(hwnd, 3), penW);
         }
     }
     // new-tab (+) button: same chrome as tabs, glyph drawn not text
