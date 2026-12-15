@@ -49,9 +49,13 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
   CLSID `{...0002}`). Also on folder background.
 - Strip background matches Explorer's theme (reads `AppsUseLightTheme`); tabs
   use adaptive colors so nothing clashes with Explorer's own scheme.
-- Strip is an overlay child of the frame, anchored under the address band; the
-  DirectUI file pane is never resized (no flicker/lag/instability). Tradeoff: it
-  covers ~29px of the column/"Quick access" header row; folder contents stay intact.
+- Strip is an overlay child of the frame, anchored under the address band and
+  starting at the file pane's left edge, so the nav pane (Quick Access) stays
+  visible; the DirectUI file pane is never resized. Moved with `SWP_NOREDRAW`
+  + no-erase repaint (no white flash on resize). Tradeoff: it covers ~29px of
+  the file pane's top row (column headers in Details view); contents stay intact.
+- Tabs are rounded Segoe UI chips with ellipsis titles; the close `x` and the
+  new-tab `+` are vector glyphs with their own hover states and hit rects.
 - Tabs are per-window; no cross-window sync, no drag-reorder, no history.
 - Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
 - Static MinGW link with -Os produces ~785 KB. Size not a constraint; layout follows Explorer's own scheme (overlay below the search/address row, DirectUI intact).

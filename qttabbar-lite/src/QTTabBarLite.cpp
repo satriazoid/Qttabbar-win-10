@@ -111,6 +111,7 @@ struct StripCtx {
     int active = 0;
     int hover = -1;      // tab under mouse, -1 = none
     int hoverClose = -1; // tab whose close button is hovered
+    bool hoverPlus = false;
 };
 
 static StripCtx* Strip_Get(HWND h) { return (StripCtx*)GetWindowLongPtrW(h, GWLP_USERDATA); }
@@ -125,60 +126,134 @@ static UINT Strip_Dpi(HWND hwnd) {
     return dpi ? dpi : 96;
 }
 
+// Layout helpers shared by render + hit test so glyphs, rects and clicks
+// can never drift apart. All sizes scale with strip DPI.
+static int Strip_Scaled(HWND h, int v96) { return MulDiv(v96, (int)Strip_Dpi(h), 96); }
+static int TabGap(HWND h) { return Strip_Scaled(h, 4); }
+static int PadLpx(HWND h) { return Strip_Scaled(h, 6); }
+static int TabHpx(HWND h) { return Strip_Scaled(h, g_cfg.tabH); }
+
+static RECT TabRect(HWND h, int i, int stripH) {
+    int tw = Strip_Scaled(h, g_cfg.tabW);
+    int x = PadLpx(h) + i * (tw + TabGap(h));
+    RECT r = {x, Strip_Scaled(h, 4), x + tw, stripH};
+    return r;
+}
+static RECT CloseRect(HWND h, const RECT& tab, int stripH) {
+    int sz = Strip_Scaled(h, 18);
+    int m = Strip_Scaled(h, 4);
+    RECT r = {tab.right - sz - m, stripH / 2 - sz / 2, tab.right - m, stripH / 2 + sz / 2};
+    return r;
+}
+static RECT PlusRect(HWND h, StripCtx* c, int stripH) {
+    int tw = Strip_Scaled(h, g_cfg.tabW);
+    int x = PadLpx(h) + c->count * (tw + TabGap(h));
+    int w = Strip_Scaled(h, 28);
+    RECT r = {x, Strip_Scaled(h, 4), x + w, stripH};
+    return r;
+}
+static bool PtIn(const RECT& r, int x, int y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+static int HitTab(HWND h, StripCtx* c, int x, int y) {
+    int sh = TabHpx(h);
+    for (int i = 0; i < c->count; ++i) if (PtIn(TabRect(h, i, sh), x, y)) return i;
+    return -1;
+}
+
+static void DrawX(HDC hdc, const RECT& r, COLORREF col, int span, int penW) {
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    HPEN p = CreatePen(PS_SOLID, penW, col);
+    HPEN op = (HPEN)SelectObject(hdc, p);
+    MoveToEx(hdc, cx - span, cy - span, nullptr); LineTo(hdc, cx + span + 1, cy + span + 1);
+    MoveToEx(hdc, cx + span, cy - span, nullptr); LineTo(hdc, cx - span - 1, cy + span + 1);
+    SelectObject(hdc, op); DeleteObject(p);
+}
+static void DrawPlus(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    HPEN p = CreatePen(PS_SOLID, penW, col);
+    HPEN op = (HPEN)SelectObject(hdc, p);
+    MoveToEx(hdc, cx - arm, cy, nullptr); LineTo(hdc, cx + arm + 1, cy);
+    MoveToEx(hdc, cx, cy - arm, nullptr); LineTo(hdc, cx, cy + arm + 1);
+    SelectObject(hdc, op); DeleteObject(p);
+}
+
 static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
     bool dark = DarkBg(g_chromeBg);
     COLORREF fg = dark ? RGB(0xE0,0xE0,0xE0) : RGB(0x20,0x20,0x20);
-    COLORREF line = dark ? RGB(0x40,0x40,0x40) : RGB(0xC8,0xC8,0xC8);
+    COLORREF fgMuted = Shift(fg, dark ? -36 : 28);
+    COLORREF line = dark ? RGB(0x45,0x45,0x45) : RGB(0xC4,0xC4,0xC4);
+    COLORREF accent = RGB(0x00,0x78,0xD7);
+    int stripH = rc.bottom;
     HBRUSH bg = CreateSolidBrush(g_chromeBg);
     FillRect(hdc, &rc, bg); DeleteObject(bg);
-    int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
-    int x = 4;
+
+    HFONT font = CreateFontW(-MulDiv(9, (int)Strip_Dpi(hwnd), 72), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    HFONT oldFont = font ? (HFONT)SelectObject(hdc, font) : nullptr;
+    SetBkMode(hdc, TRANSPARENT);
+    int diam = Strip_Scaled(hwnd, 12);
+    int penW = Strip_Scaled(hwnd, 2) ? Strip_Scaled(hwnd, 2) : 1;
+
     for (int i = 0; i < c->count; ++i) {
         bool active = (i == c->active);
         bool hover = (i == c->hover);
-        RECT r = {x, 0, x + g_cfg.tabW, tabH};
-        // Colors are always theme-derived so the strip never clashes with a
-        // dark Explorer. Active = accent blue; inactive = chrome slightly
-        // lightened (dark) or darkened (light). Config color overrides are not
-        // applied here because stale light values would break dark mode.
-        COLORREF fill;
-        if (active)
-            fill = dark ? RGB(0x3A,0x96,0xDD) : RGB(0x00,0x78,0xD7);
-        else
-            fill = Shift(g_chromeBg, dark ? 22 : -14);
-        if (hover && !active) fill = Shift(fill, dark ? 12 : -8);
+        RECT r = TabRect(hwnd, i, stripH);
+        COLORREF fill = active ? Shift(g_chromeBg, dark ? 26 : 12)
+                      : hover ? Shift(g_chromeBg, dark ? 12 : -10)
+                              : g_chromeBg;
         HBRUSH b = CreateSolidBrush(fill);
-        FillRect(hdc, &r, b); DeleteObject(b);
-        // top accent line on active tab
-        HPEN p = CreatePen(PS_SOLID, 2, active ? (dark ? RGB(0x4A,0xA8,0xE8) : RGB(0x00,0x78,0xD7)) : line);
-        HPEN op = (HPEN)SelectObject(hdc, p);
-        MoveToEx(hdc, r.left, r.top + 1, nullptr);
-        LineTo(hdc, r.right, r.top + 1);
-        SelectObject(hdc, op); DeleteObject(p);
-        // bottom separator
-        HPEN p2 = CreatePen(PS_SOLID, 1, line);
-        op = (HPEN)SelectObject(hdc, p2);
-        MoveToEx(hdc, r.left, r.bottom - 1, nullptr);
-        LineTo(hdc, r.right, r.bottom - 1);
-        SelectObject(hdc, op); DeleteObject(p2);
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, active ? RGB(0xFF,0xFF,0xFF) : fg);
-        TextOutW(hdc, r.left + 8, r.top + (tabH - 16) / 2,
-                 c->tabs[i].title, (int)wcslen(c->tabs[i].title));
-        // close button
-        int cx = r.right - 16;
-        int cy = r.top + (tabH - 12) / 2;
-        HPEN pc = CreatePen(PS_SOLID, 1, (i == c->hoverClose) ? RGB(0xB0,0x00,0x00) : fg);
-        op = (HPEN)SelectObject(hdc, pc);
-        MoveToEx(hdc, cx + 3, cy + 3, nullptr);
-        LineTo(hdc, cx + 9, cy + 9);
-        MoveToEx(hdc, cx + 9, cy + 3, nullptr);
-        LineTo(hdc, cx + 3, cy + 9);
-        SelectObject(hdc, op); DeleteObject(pc);
-        x += g_cfg.tabW;
+        HPEN p = CreatePen(PS_SOLID, 1, (active || hover) ? line : g_chromeBg);
+        HGDIOBJ ob = SelectObject(hdc, b);
+        HGDIOBJ open = SelectObject(hdc, p);
+        RoundRect(hdc, r.left, r.top, r.right, r.bottom, diam, diam);
+        SelectObject(hdc, ob); SelectObject(hdc, open);
+        DeleteObject(b); DeleteObject(p);
+        if (active) { // accent bar inset from rounded corners
+            HPEN pa = CreatePen(PS_SOLID, Strip_Scaled(hwnd, 3), accent);
+            HPEN oa = (HPEN)SelectObject(hdc, pa);
+            int ins = Strip_Scaled(hwnd, 8);
+            MoveToEx(hdc, r.left + ins, r.top + 1, nullptr);
+            LineTo(hdc, r.right - ins, r.top + 1);
+            SelectObject(hdc, oa); DeleteObject(pa);
+        }
+        RECT cr = CloseRect(hwnd, r, stripH);
+        RECT tr = {r.left + Strip_Scaled(hwnd, 10), r.top, cr.left - Strip_Scaled(hwnd, 6), r.bottom};
+        if (tr.right > tr.left) {
+            SetTextColor(hdc, active ? fg : fgMuted);
+            DrawTextW(hdc, c->tabs[i].title, -1, &tr,
+                      DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        if (i == c->hoverClose) {
+            HBRUSH hb = CreateSolidBrush(RGB(0xE8,0x11,0x23));
+            HPEN hp = CreatePen(PS_SOLID, 1, RGB(0xE8,0x11,0x23));
+            HGDIOBJ ob2 = SelectObject(hdc, hb);
+            HGDIOBJ op2 = SelectObject(hdc, hp);
+            int d2 = Strip_Scaled(hwnd, 10);
+            RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, d2, d2);
+            SelectObject(hdc, ob2); SelectObject(hdc, op2);
+            DeleteObject(hb); DeleteObject(hp);
+            DrawX(hdc, cr, RGB(0xFF,0xFF,0xFF), Strip_Scaled(hwnd, 4), penW);
+        } else {
+            DrawX(hdc, cr, active ? fg : fgMuted, Strip_Scaled(hwnd, 4), penW);
+        }
     }
-    SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, fg);
-    TextOutW(hdc, x + 6, 6, L"+", 1);
+    // new-tab (+) button: same chrome as tabs, glyph drawn not text
+    RECT pr = PlusRect(hwnd, c, stripH);
+    if (pr.right <= rc.right) {
+        if (c->hoverPlus) {
+            COLORREF fill = Shift(g_chromeBg, dark ? 12 : -10);
+            HBRUSH hb = CreateSolidBrush(fill);
+            HPEN hp = CreatePen(PS_SOLID, 1, line);
+            HGDIOBJ ob3 = SelectObject(hdc, hb);
+            HGDIOBJ op3 = SelectObject(hdc, hp);
+            RoundRect(hdc, pr.left, pr.top, pr.right, pr.bottom, diam, diam);
+            SelectObject(hdc, ob3); SelectObject(hdc, op3);
+            DeleteObject(hb); DeleteObject(hp);
+        }
+        DrawPlus(hdc, pr, fg, Strip_Scaled(hwnd, 5), penW);
+    }
+    if (oldFont) SelectObject(hdc, oldFont);
+    if (font) DeleteObject(font);
 }
 
 static void Strip_Paint(HWND hwnd, StripCtx* c) {
@@ -227,7 +302,7 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     StripCtx* c = Strip_Get(hwnd);
     switch (msg) {
     case WM_ERASEBKGND: return 1;  // background fully painted in WM_PAINT (no flash)
-    case WM_SIZE: InvalidateRect(hwnd, nullptr, TRUE); return 0;
+    case WM_SIZE: InvalidateRect(hwnd, nullptr, FALSE); return 0;
     case WM_PAINT: if (c) Strip_Paint(hwnd, c); return 0;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_KEYDOWN:
@@ -238,24 +313,23 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONDOWN:
         if (!c) break; {
-            int x = GET_X_LPARAM(lp);
-            if (x < 4 + c->count * g_cfg.tabW) {
-                int idx = (x - 4) / g_cfg.tabW;
-                if (idx >= 0 && idx < c->count) {
-                    // close button hit?
-                    if (x >= (4 + idx * g_cfg.tabW) + g_cfg.tabW - 16 &&
-                        x < (4 + idx * g_cfg.tabW) + g_cfg.tabW - 6) {
-                        for (int i = idx; i < c->count - 1; ++i)
-                            c->tabs[i] = c->tabs[i + 1];
-                        c->count--;
-                        if (c->count == 0) c->active = 0;
-                        else if (c->active >= c->count) c->active = c->count - 1;
-                    } else {
-                        ActivateTab(hwnd, c, idx);
-                    }
-                    InvalidateRect(hwnd, nullptr, TRUE);
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            int sh = TabHpx(hwnd);
+            int idx = HitTab(hwnd, c, x, y);
+            if (idx >= 0) {
+                if (PtIn(CloseRect(hwnd, TabRect(hwnd, idx, sh), sh), x, y)) {
+                    for (int i = idx; i < c->count - 1; ++i)
+                        c->tabs[i] = c->tabs[i + 1];
+                    c->count--;
+                    if (c->count == 0) c->active = 0;
+                    else if (c->active >= c->count) c->active = c->count - 1;
+                    if (c->hover >= c->count) c->hover = -1;
+                    c->hoverClose = -1;
+                } else {
+                    ActivateTab(hwnd, c, idx);
                 }
-            } else {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (PtIn(PlusRect(hwnd, c, sh), x, y)) {
                 if (c->count < MAX_TABS) {
                     wchar_t folder[260];
                     if (PickFolder(hwnd, folder, 260)) {
@@ -266,20 +340,22 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         ActivateTab(hwnd, c, c->count - 1);
                     }
                 }
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
         }
         return 0;
     case WM_MOUSEMOVE:
         if (!c) break; {
-            int x = GET_X_LPARAM(lp);
-            int idx = (x - 4) / g_cfg.tabW;
-            if (x < 4 || idx >= c->count) idx = -1;
-            int newClose = (idx >= 0 && x >= (4 + idx * g_cfg.tabW) + g_cfg.tabW - 16) ? idx : -1;
-            if (idx != c->hover || newClose != c->hoverClose) {
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            int sh = TabHpx(hwnd);
+            int idx = HitTab(hwnd, c, x, y);
+            int newClose = (idx >= 0 && PtIn(CloseRect(hwnd, TabRect(hwnd, idx, sh), sh), x, y)) ? idx : -1;
+            bool newPlus = PtIn(PlusRect(hwnd, c, sh), x, y);
+            if (idx != c->hover || newClose != c->hoverClose || newPlus != c->hoverPlus) {
                 c->hover = idx;
                 c->hoverClose = newClose;
-                InvalidateRect(hwnd, nullptr, TRUE);
+                c->hoverPlus = newPlus;
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
@@ -287,21 +363,21 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MOUSELEAVE:
         if (!c) break;
-        if (c->hover != -1 || c->hoverClose != -1) {
-            c->hover = -1; c->hoverClose = -1;
-            InvalidateRect(hwnd, nullptr, TRUE);
+        if (c->hover != -1 || c->hoverClose != -1 || c->hoverPlus) {
+            c->hover = -1; c->hoverClose = -1; c->hoverPlus = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     case WM_MBUTTONDOWN:
         if (!c) break; {
-            int idx = (GET_X_LPARAM(lp) - 4) / g_cfg.tabW;
-            if (idx >= 0 && idx < c->count) {
+            int idx = HitTab(hwnd, c, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (idx >= 0) {
                 for (int i = idx; i < c->count - 1; ++i)
                     c->tabs[i] = c->tabs[i + 1];
                 c->count--;
                 if (c->count == 0) c->active = 0;
                 else if (c->active >= c->count) c->active = c->count - 1;
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
         }
         return 0;
@@ -316,6 +392,7 @@ static void Strip_RegisterClass() {
     wc.lpszClassName = STRIP_CLASS;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;  // painted entirely in WM_PAINT (no flash)
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     RegisterClassExW(&wc);
 }
 
@@ -325,8 +402,8 @@ static HWND Strip_Create(HWND parent) {
     lstrcpynW(c->tabs[0].path, L"C:\\", 260);  // default folder
     c->count = 1;
     int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(parent), 96);
-    HWND h = CreateWindowExW(0, STRIP_CLASS, L"", WS_CHILD | WS_VISIBLE,
-                             0, 0, 400, tabH, parent, nullptr, g_hInst, nullptr);
+    HWND h = CreateWindowExW(0, STRIP_CLASS, L"", WS_CHILD,
+                             0, 0, 1, tabH, parent, nullptr, g_hInst, nullptr);
     if (h) SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)c);
     return h;
 }
@@ -335,6 +412,7 @@ static HWND Strip_Create(HWND parent) {
 struct FrameCtx {
     HWND frame = nullptr;   // top-level cabinet frame (strip parent/owner)
     HWND rebar = nullptr;   // address band; strip anchors under it
+    HWND defview = nullptr; // file pane; strip starts at its left edge (nav pane stays visible)
     HWND strip = nullptr;
     IShellBrowser* browser = nullptr;
     int subId = 1;
@@ -356,29 +434,25 @@ static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
 static HHOOK g_keyboardHook = nullptr;
 static void UninstallKeyboardHook();
 static HWND FindReBar(HWND root);
+static HWND FindDefView(HWND root);
+static void LayoutStrip(FrameCtx* fc);
+static const UINT_PTR STRIP_TIMER_ID = 0x51554;
 
 static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                   UINT_PTR /*idSubclass*/, DWORD_PTR /*refData*/) {
     FrameCtx* fc = (FrameCtx*)GetPropW(hwnd, FRAME_PROP);
     if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_TIMER && wp == STRIP_TIMER_ID) {
+        LayoutStrip(fc);  // nav-pane splitter drags fire no frame WM_SIZE
+        return 0;
+    }
     if (msg == WM_SIZE && fc->strip) {
         LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);  // Explorer lays out first
-        // Overlay only: move just our strip to the seam under the address band.
-        // The DirectUI file pane is never resized, so no flicker/lag/instability.
-        RECT rc; GetClientRect(hwnd, &rc);
-        int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
-        if (!fc->rebar || !IsWindow(fc->rebar)) fc->rebar = FindReBar(hwnd);
-        int x = 0, y = 0, w = rc.right;
-        if (fc->rebar && IsWindow(fc->rebar)) {
-            RECT rr; GetWindowRect(fc->rebar, &rr);
-            POINT tl = {rr.left, rr.bottom}; ScreenToClient(hwnd, &tl);
-            x = tl.x; y = tl.y; w = rc.right - x;
-        }
-        MoveWindow(fc->strip, x, y, w, tabH, TRUE);
-        BringWindowToTop(fc->strip);
+        LayoutStrip(fc);
         return r;
     }
     if (msg == WM_NCDESTROY) {
+        KillTimer(hwnd, STRIP_TIMER_ID);
         if (fc->strip) DestroyWindow(fc->strip);
         if (fc->browser) { fc->browser->Release(); fc->browser = nullptr; }
         RemovePropW(hwnd, FRAME_PROP);
@@ -399,6 +473,7 @@ static void UnhookFrame() {
     while (g_frameList) {
         FrameCtx* fc = g_frameList;
         if (fc->frame && IsWindow(fc->frame)) {
+            KillTimer(fc->frame, STRIP_TIMER_ID);
             RemoveWindowSubclass(fc->frame, FrameProc, fc->subId);
             RemovePropW(fc->frame, FRAME_PROP);
         }
@@ -456,6 +531,57 @@ static HWND FindReBar(HWND root) {
     return c.found;
 }
 
+static HWND FindDefView(HWND root) {
+    struct Ctx { HWND found; } c{nullptr};
+    EnumChildWindows(root, [](HWND h, LPARAM lp)->BOOL {
+        wchar_t cls[64];
+        GetClassNameW(h, cls, 64);
+        if (lstrcmpW(cls, L"SHELLDLL_DefView") == 0) {
+            RECT r; GetWindowRect(h, &r);
+            if (r.right - r.left > 200) { reinterpret_cast<Ctx*>(lp)->found = h; return FALSE; }
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&c));
+    return c.found;
+}
+
+// Overlay layout: strip sits under the address band, starting at the file
+// pane's left edge so the nav pane (Quick Access tree) is never covered.
+// The DirectUI pane itself is not resized. SWP_NOREDRAW + no-erase repaint
+// avoids the white flash MoveWindow(TRUE) caused on resize.
+static void LayoutStrip(FrameCtx* fc) {
+    if (!fc || !fc->strip || !fc->frame || !IsWindow(fc->strip)) return;
+    HWND frame = fc->frame;
+    RECT rc; GetClientRect(frame, &rc);
+    if (rc.right <= 0 || rc.bottom <= 0) return;
+    if (!fc->rebar || !IsWindow(fc->rebar)) fc->rebar = FindReBar(frame);
+    if (!fc->defview || !IsWindow(fc->defview)) fc->defview = FindDefView(frame);
+    int x = 0, y = 0;
+    if (fc->rebar && IsWindow(fc->rebar)) {
+        RECT rr; GetWindowRect(fc->rebar, &rr);
+        POINT tl = {rr.left, rr.bottom}; ScreenToClient(frame, &tl);
+        x = tl.x; y = tl.y;
+    }
+    if (fc->defview && IsWindow(fc->defview)) {
+        RECT dr; GetWindowRect(fc->defview, &dr);
+        POINT tl = {dr.left, dr.top}; ScreenToClient(frame, &tl);
+        x = tl.x;
+        if (y == 0) y = tl.y;
+    }
+    if (x < 0) x = 0;
+    if (x > rc.right - 80) x = rc.right > 80 ? rc.right - 80 : 0;
+    int w = rc.right - x, h = TabHpx(frame);
+    // skip when already placed (timer ticks; avoid needless repaints)
+    RECT cur; GetWindowRect(fc->strip, &cur);
+    POINT ctl = {cur.left, cur.top}; ScreenToClient(frame, &ctl);
+    bool vis = (GetWindowLongPtrW(fc->strip, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (vis && ctl.x == x && ctl.y == y && (cur.right - cur.left) == w && (cur.bottom - cur.top) == h)
+        return;
+    SetWindowPos(fc->strip, HWND_TOP, x, y, w, h, SWP_NOREDRAW | SWP_NOOWNERZORDER);
+    if (!vis) ShowWindow(fc->strip, SW_SHOWNOACTIVATE);
+    InvalidateRect(fc->strip, nullptr, FALSE);
+}
+
 // Detect Explorer's theme from the registry (reliable even when the window is
 // off-screen, where pixel sampling returns black). AppsUseLightTheme=0 => dark.
 static void SampleChrome(HWND /*frame*/) {
@@ -493,7 +619,8 @@ static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     SetWindowSubclass(frame, FrameProc, fc->subId, 0);
     g_frame = frame;
     InstallKeyboardHook();
-    PostMessageW(frame, WM_SIZE, 0, 0);  // position strip once Explorer has laid out
+    LayoutStrip(fc);  // placed correctly before first show; hidden until now
+    SetTimer(frame, STRIP_TIMER_ID, 500, nullptr);
 }
 
 // ---------- COM object ----------
