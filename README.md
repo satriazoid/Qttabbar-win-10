@@ -4,6 +4,38 @@ A pure-C++ extension for Windows 10/11 that adds tabbed windows inside File Expl
 No .NET Framework required, no Qt libraries. Built as a single COM server (`DllRegisterServer`)
 and registered via `IShellBrowser`.
 
+## Tampilan
+
+![Windows Explorer dengan tab strip QTTabBarLite di bawah address bar](docs/images/explorer-tabstrip.png)
+
+Bar tab muncul di bawah address/search bar, mulai dari tepi kiri file pane —
+nav pane (Quick Access) di sebelah kiri tetap terlihat penuh.
+
+### Fungsi
+
+- **Tab di dalam satu window Explorer** — klik tab untuk berpindah folder
+  (`IShellBrowser::BrowseObject`), tanpa membuka window baru.
+- **`Ctrl+TAB` / `Ctrl+Shift+TAB`** — pindah tab lewat hook keyboard thread-local Explorer.
+- **Tombol `+`** — membuka folder picker; folder terpilih jadi tab baru.
+- **Klik kanan folder → "Open in new tab"** — context-menu handler; juga di background folder.
+- **Tutup tab** — klik `x` pada tab (hover = merah), atau klik tengah pada tab.
+
+### Pembaruan terakhir
+
+- Strip tidak lagi menimpa **Quick Access**: anchor pindah ke tepi kiri file
+  pane (`SHELLDLL_DefView`), dan ikut menyesuaikan saat splitter nav pane digeser
+  (refresh timer 500 ms).
+- **Resize tanpa flash putih**: strip dipindah dengan `SWP_NOREDRAW` + repaint
+  no-erase, dibuat hidden lalu diposisikan sebelum tampil pertama.
+- **Icon `x` dan `+` digambar ulang rapi**: glyph vektor di tengah rect-nya
+  sendiri, center vertikal ikut center tab; `x` punya pill bg saat tab
+  aktif/hover dan merah penuh saat hover close.
+- **Skema warna ikut Explorer**: tema terang/gelap dibaca dari registry
+  (`AppsUseLightTheme`); tab aktif bergradasi dari chrome + aksen biru atas,
+  font Segoe UI, judul panjang di-ellipsis.
+- Tradeoff overlay tetap ada: baris atas file pane (~29px logis, header kolom
+  di Details view) tertutup strip; isi folder tidak berubah.
+
 ## Features (core only)
 - Create / delete / close tabs.
 - Switch between tabs (Ctrl+TAB).
