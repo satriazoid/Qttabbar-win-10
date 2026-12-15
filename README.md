@@ -6,7 +6,7 @@ and registered via `IShellBrowser`.
 
 ## Tampilan
 
-![Windows Explorer dengan tab strip QTTabBarLite di bawah address bar](docs/images/explorer-tabstrip.png)
+![Windows Explorer dengan tab strip QTTabBarLite di bawah address bar](explorer-tabstrip.png)
 
 Bar tab muncul di bawah address/search bar, mulai dari tepi kiri file pane —
 nav pane (Quick Access) di sebelah kiri tetap terlihat penuh.
