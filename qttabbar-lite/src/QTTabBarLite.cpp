@@ -4,6 +4,8 @@
 #include <shobjidl.h>
 #include <shlguid.h>
 #include <shlwapi.h>
+#include <exdisp.h>
+#include <shldisp.h>
 #include <commctrl.h>
 #include <strsafe.h>
 #include <cstdlib>
@@ -105,6 +107,7 @@ enum { MAX_TABS = 32 };
 struct FrameCtx; // defined below; strip activates tabs through it
 static const wchar_t* FRAME_PROP = L"QTTabBarLiteFrameCtx";
 static void NavigateTab(FrameCtx* fc, const wchar_t* path);
+static void MarkNavSkip(HWND frame);
 struct StripCtx {
     TabInfo tabs[MAX_TABS];
     int count = 0;
@@ -112,6 +115,9 @@ struct StripCtx {
     int hover = -1;      // tab under mouse, -1 = none
     int hoverClose = -1; // tab whose close button is hovered
     bool hoverPlus = false;
+    int scrollX = 0;     // horizontal scroll offset in px (0 = leftmost)
+    bool hoverScrollL = false;
+    bool hoverScrollR = false;
 };
 
 static StripCtx* Strip_Get(HWND h) { return (StripCtx*)GetWindowLongPtrW(h, GWLP_USERDATA); }
@@ -132,24 +138,79 @@ static int Strip_Scaled(HWND h, int v96) { return MulDiv(v96, (int)Strip_Dpi(h),
 static int TabGap(HWND h) { return Strip_Scaled(h, 4); }
 static int PadLpx(HWND h) { return Strip_Scaled(h, 6); }
 static int TabHpx(HWND h) { return Strip_Scaled(h, g_cfg.tabH); }
-
-static RECT TabRect(HWND h, int i, int stripH) {
+static int ScrollBtnW(HWND h) { return Strip_Scaled(h, 18); }
+// Width of the tab row (tabs + gaps) plus the + button, ignoring the viewport.
+static int ContentW(HWND h, StripCtx* c) {
     int tw = Strip_Scaled(h, g_cfg.tabW);
-    int x = PadLpx(h) + i * (tw + TabGap(h));
+    return PadLpx(h) + c->count * (tw + TabGap(h)) + Strip_Scaled(h, 28) + PadLpx(h);
+}
+// True when the tab row is wider than the strip, so arrows are needed.
+static bool NeedsScroll(HWND h, StripCtx* c, int viewW) {
+    return ContentW(h, c) > viewW;
+}
+static int MaxScroll(HWND h, StripCtx* c, int viewW) {
+    int over = ContentW(h, c) - viewW;
+    return over > 0 ? over : 0;
+}
+static RECT ScrollLeftRect(HWND h, int stripH) {
+    int w = ScrollBtnW(h);
+    RECT r = {0, Strip_Scaled(h, 4), w, stripH};
+    return r;
+}
+static RECT ScrollRightRect(HWND h, int viewW, int stripH) {
+    int w = ScrollBtnW(h);
+    RECT r = {viewW - w, Strip_Scaled(h, 4), viewW, stripH};
+    return r;
+}
+static RECT TabRect(HWND h, StripCtx* c, int i, int stripH) {
+    int tw = Strip_Scaled(h, g_cfg.tabW);
+    int x = PadLpx(h) + i * (tw + TabGap(h)) - c->scrollX;
     RECT r = {x, Strip_Scaled(h, 4), x + tw, stripH};
     return r;
 }
+// One arrow click / wheel notch moves by a single tab slot.
+static int ScrollStep(HWND h) {
+    return Strip_Scaled(h, g_cfg.tabW) + TabGap(h);
+}
+static void ScrollBy(HWND h, StripCtx* c, int dx) {
+    RECT rc; GetClientRect(h, &rc);
+    int maxScroll = MaxScroll(h, c, rc.right);
+    int v = c->scrollX + dx;
+    if (v < 0) v = 0;
+    if (v > maxScroll) v = maxScroll;
+    if (v != c->scrollX) {
+        c->scrollX = v;
+        InvalidateRect(h, nullptr, FALSE);
+    }
+}
+// Keep the active tab visible after activation / add / close.
+static void EnsureVisible(HWND h, StripCtx* c) {
+    RECT rc; GetClientRect(h, &rc);
+    if (!NeedsScroll(h, c, rc.right)) { c->scrollX = 0; return; }
+    int viewL = ScrollBtnW(h);
+    int viewR = rc.right - ScrollBtnW(h);
+    int sh = TabHpx(h);
+    RECT r = TabRect(h, c, c->active, sh);
+    if (r.left < viewL) c->scrollX -= (viewL - r.left);
+    else if (r.right > viewR) c->scrollX += (r.right - viewR);
+    int maxScroll = MaxScroll(h, c, rc.right);
+    if (c->scrollX < 0) c->scrollX = 0;
+    if (c->scrollX > maxScroll) c->scrollX = maxScroll;
+}
 static RECT CloseRect(HWND h, const RECT& tab, int stripH) {
     (void)stripH;
-    int sz = Strip_Scaled(h, 18);
-    int m = Strip_Scaled(h, 4);
+    // Glyph is arm 5 + pen 2 => 12px wide, same as the + icon. Box is 16px so
+    // the glyph has 2px breathing room. Margin 8 clears the tab's rounded
+    // corner (diam 12 => radius 6) so the button never spills past the tab edge.
+    int sz = Strip_Scaled(h, 16);
+    int m = Strip_Scaled(h, 8);
     int cy = (tab.top + tab.bottom) / 2;  // center on the tab, not the strip
     RECT r = {tab.right - sz - m, cy - sz / 2, tab.right - m, cy + sz / 2};
     return r;
 }
 static RECT PlusRect(HWND h, StripCtx* c, int stripH) {
     int tw = Strip_Scaled(h, g_cfg.tabW);
-    int x = PadLpx(h) + c->count * (tw + TabGap(h));
+    int x = PadLpx(h) + c->count * (tw + TabGap(h)) - c->scrollX;
     int w = Strip_Scaled(h, 28);
     RECT r = {x, Strip_Scaled(h, 4), x + w, stripH};
     return r;
@@ -157,16 +218,24 @@ static RECT PlusRect(HWND h, StripCtx* c, int stripH) {
 static bool PtIn(const RECT& r, int x, int y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
 static int HitTab(HWND h, StripCtx* c, int x, int y) {
     int sh = TabHpx(h);
-    for (int i = 0; i < c->count; ++i) if (PtIn(TabRect(h, i, sh), x, y)) return i;
+    RECT rc; GetClientRect(h, &rc);
+    // Tabs scrolled under the arrow buttons must not be clickable.
+    if (NeedsScroll(h, c, rc.right)) {
+        int w = ScrollBtnW(h);
+        if (x < w || x >= rc.right - w) return -1;
+    }
+    for (int i = 0; i < c->count; ++i) if (PtIn(TabRect(h, c, i, sh), x, y)) return i;
     return -1;
 }
 
-static void DrawX(HDC hdc, const RECT& r, COLORREF col, int span, int penW) {
-    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+static void DrawX(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
+    // Same glyph metrics as DrawPlus so + and X read as one icon set.
+    int cx = (r.left + r.right) / 2;
+    int cy = (r.top + r.bottom) / 2;
     HPEN p = CreatePen(PS_SOLID, penW, col);
     HPEN op = (HPEN)SelectObject(hdc, p);
-    MoveToEx(hdc, cx - span, cy - span, nullptr); LineTo(hdc, cx + span + 1, cy + span + 1);
-    MoveToEx(hdc, cx + span, cy - span, nullptr); LineTo(hdc, cx - span - 1, cy + span + 1);
+    MoveToEx(hdc, cx - arm, cy - arm, nullptr); LineTo(hdc, cx + arm + 1, cy + arm + 1);
+    MoveToEx(hdc, cx + arm, cy - arm, nullptr); LineTo(hdc, cx - arm - 1, cy + arm + 1);
     SelectObject(hdc, op); DeleteObject(p);
 }
 static void DrawPlus(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
@@ -175,6 +244,16 @@ static void DrawPlus(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
     HPEN op = (HPEN)SelectObject(hdc, p);
     MoveToEx(hdc, cx - arm, cy, nullptr); LineTo(hdc, cx + arm + 1, cy);
     MoveToEx(hdc, cx, cy - arm, nullptr); LineTo(hdc, cx, cy + arm + 1);
+    SelectObject(hdc, op); DeleteObject(p);
+}
+// Chevron for the scroll arrows: same arm/pen metrics as + and X.
+static void DrawChevron(HDC hdc, const RECT& r, COLORREF col, int arm, int penW, bool left) {
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    int dx = left ? -arm / 2 : arm / 2;
+    HPEN p = CreatePen(PS_SOLID, penW, col);
+    HPEN op = (HPEN)SelectObject(hdc, p);
+    MoveToEx(hdc, cx - dx, cy - arm, nullptr); LineTo(hdc, cx + dx, cy);
+    MoveToEx(hdc, cx + dx, cy, nullptr); LineTo(hdc, cx - dx, cy + arm);
     SelectObject(hdc, op); DeleteObject(p);
 }
 
@@ -195,11 +274,22 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
     SetBkMode(hdc, TRANSPARENT);
     int diam = Strip_Scaled(hwnd, 12);
     int penW = Strip_Scaled(hwnd, 2) ? Strip_Scaled(hwnd, 2) : 1;
+    bool scroll = NeedsScroll(hwnd, c, rc.right);
+    // Clamp the offset so the row can never be scrolled past its ends.
+    int maxScroll = MaxScroll(hwnd, c, rc.right);
+    if (c->scrollX > maxScroll) c->scrollX = maxScroll;
+    if (c->scrollX < 0) c->scrollX = 0;
+    // Viewport for tabs: inset by the arrow buttons when scrolling is active.
+    int viewL = scroll ? ScrollBtnW(hwnd) : 0;
+    int viewR = scroll ? rc.right - ScrollBtnW(hwnd) : rc.right;
+    HRGN clip = CreateRectRgn(viewL, 0, viewR, rc.bottom);
+    SelectClipRgn(hdc, clip);
 
     for (int i = 0; i < c->count; ++i) {
         bool active = (i == c->active);
         bool hover = (i == c->hover);
-        RECT r = TabRect(hwnd, i, stripH);
+        RECT r = TabRect(hwnd, c, i, stripH);
+        if (r.right <= viewL || r.left >= viewR) continue;  // fully off-screen
         COLORREF fill = active ? Shift(g_chromeBg, dark ? 26 : 12)
                       : hover ? Shift(g_chromeBg, dark ? 12 : -10)
                               : g_chromeBg;
@@ -234,7 +324,7 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
             RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, d2, d2);
             SelectObject(hdc, ob2); SelectObject(hdc, op2);
             DeleteObject(hb); DeleteObject(hp);
-            DrawX(hdc, cr, RGB(0xFF,0xFF,0xFF), Strip_Scaled(hwnd, 3), penW);
+            DrawX(hdc, cr, RGB(0xE8,0x11,0x23), Strip_Scaled(hwnd, 5), penW);
         } else {
             if (hover || active) {  // subtle pill so the X reads as a button
                 COLORREF pill = Shift(fill, dark ? 14 : -14);
@@ -247,12 +337,12 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
                 SelectObject(hdc, ob2); SelectObject(hdc, op2);
                 DeleteObject(hb); DeleteObject(hp);
             }
-            DrawX(hdc, cr, (active || hover) ? fg : fgMuted, Strip_Scaled(hwnd, 3), penW);
+            DrawX(hdc, cr, (active || hover) ? fg : fgMuted, Strip_Scaled(hwnd, 5), penW);
         }
     }
     // new-tab (+) button: same chrome as tabs, glyph drawn not text
     RECT pr = PlusRect(hwnd, c, stripH);
-    if (pr.right <= rc.right) {
+    if (pr.right <= viewR && pr.left >= viewL) {
         if (c->hoverPlus) {
             COLORREF fill = Shift(g_chromeBg, dark ? 12 : -10);
             HBRUSH hb = CreateSolidBrush(fill);
@@ -264,6 +354,35 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
             DeleteObject(hb); DeleteObject(hp);
         }
         DrawPlus(hdc, pr, fg, Strip_Scaled(hwnd, 5), penW);
+    }
+    SelectClipRgn(hdc, nullptr);
+    DeleteObject(clip);
+    // Scroll arrows: only when the tab row overflows the strip.
+    if (scroll) {
+        RECT lr = ScrollLeftRect(hwnd, stripH);
+        RECT rr = ScrollRightRect(hwnd, rc.right, stripH);
+        bool canL = c->scrollX > 0;
+        bool canR = c->scrollX < maxScroll;
+        if (c->hoverScrollL && canL) {
+            HBRUSH hb = CreateSolidBrush(Shift(g_chromeBg, dark ? 12 : -10));
+            HPEN hp = CreatePen(PS_SOLID, 1, line);
+            HGDIOBJ ob4 = SelectObject(hdc, hb);
+            HGDIOBJ op4 = SelectObject(hdc, hp);
+            RoundRect(hdc, lr.left, lr.top, lr.right, lr.bottom, diam, diam);
+            SelectObject(hdc, ob4); SelectObject(hdc, op4);
+            DeleteObject(hb); DeleteObject(hp);
+        }
+        if (c->hoverScrollR && canR) {
+            HBRUSH hb = CreateSolidBrush(Shift(g_chromeBg, dark ? 12 : -10));
+            HPEN hp = CreatePen(PS_SOLID, 1, line);
+            HGDIOBJ ob4 = SelectObject(hdc, hb);
+            HGDIOBJ op4 = SelectObject(hdc, hp);
+            RoundRect(hdc, rr.left, rr.top, rr.right, rr.bottom, diam, diam);
+            SelectObject(hdc, ob4); SelectObject(hdc, op4);
+            DeleteObject(hb); DeleteObject(hp);
+        }
+        DrawChevron(hdc, lr, canL ? fg : fgMuted, Strip_Scaled(hwnd, 5), penW, true);
+        DrawChevron(hdc, rr, canR ? fg : fgMuted, Strip_Scaled(hwnd, 5), penW, false);
     }
     if (oldFont) SelectObject(hdc, oldFont);
     if (font) DeleteObject(font);
@@ -292,9 +411,13 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
 static void ActivateTab(HWND strip, StripCtx* c, int idx) {
     if (!c || idx < 0 || idx >= c->count) return;
     c->active = idx;
+    EnsureVisible(strip, c);
     HWND frame = GetAncestor(strip, GA_ROOT);
     FrameCtx* fc = frame ? (FrameCtx*)GetPropW(frame, FRAME_PROP) : nullptr;
-    if (fc) NavigateTab(fc, c->tabs[idx].path);
+    if (fc) {
+        MarkNavSkip(frame);
+        NavigateTab(fc, c->tabs[idx].path);
+    }
     InvalidateRect(strip, nullptr, TRUE);
 }
 
@@ -328,9 +451,19 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!c) break; {
             int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             int sh = TabHpx(hwnd);
+            RECT rc; GetClientRect(hwnd, &rc);
+            bool scroll = NeedsScroll(hwnd, c, rc.right);
+            if (scroll && PtIn(ScrollLeftRect(hwnd, sh), x, y)) {
+                ScrollBy(hwnd, c, -ScrollStep(hwnd));
+                return 0;
+            }
+            if (scroll && PtIn(ScrollRightRect(hwnd, rc.right, sh), x, y)) {
+                ScrollBy(hwnd, c, ScrollStep(hwnd));
+                return 0;
+            }
             int idx = HitTab(hwnd, c, x, y);
             if (idx >= 0) {
-                if (PtIn(CloseRect(hwnd, TabRect(hwnd, idx, sh), sh), x, y)) {
+                if (PtIn(CloseRect(hwnd, TabRect(hwnd, c, idx, sh), sh), x, y)) {
                     for (int i = idx; i < c->count - 1; ++i)
                         c->tabs[i] = c->tabs[i + 1];
                     c->count--;
@@ -338,6 +471,7 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     else if (c->active >= c->count) c->active = c->count - 1;
                     if (c->hover >= c->count) c->hover = -1;
                     c->hoverClose = -1;
+                    EnsureVisible(hwnd, c);
                 } else {
                     ActivateTab(hwnd, c, idx);
                 }
@@ -357,17 +491,32 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         return 0;
+    case WM_MOUSEWHEEL:
+        if (!c) break; {
+            RECT rc; GetClientRect(hwnd, &rc);
+            if (!NeedsScroll(hwnd, c, rc.right)) break;
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            ScrollBy(hwnd, c, delta > 0 ? -ScrollStep(hwnd) : ScrollStep(hwnd));
+        }
+        return 0;
     case WM_MOUSEMOVE:
         if (!c) break; {
             int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             int sh = TabHpx(hwnd);
+            RECT rc; GetClientRect(hwnd, &rc);
+            bool scroll = NeedsScroll(hwnd, c, rc.right);
             int idx = HitTab(hwnd, c, x, y);
-            int newClose = (idx >= 0 && PtIn(CloseRect(hwnd, TabRect(hwnd, idx, sh), sh), x, y)) ? idx : -1;
+            int newClose = (idx >= 0 && PtIn(CloseRect(hwnd, TabRect(hwnd, c, idx, sh), sh), x, y)) ? idx : -1;
             bool newPlus = PtIn(PlusRect(hwnd, c, sh), x, y);
-            if (idx != c->hover || newClose != c->hoverClose || newPlus != c->hoverPlus) {
+            bool newL = scroll && PtIn(ScrollLeftRect(hwnd, sh), x, y);
+            bool newR = scroll && PtIn(ScrollRightRect(hwnd, rc.right, sh), x, y);
+            if (idx != c->hover || newClose != c->hoverClose || newPlus != c->hoverPlus ||
+                newL != c->hoverScrollL || newR != c->hoverScrollR) {
                 c->hover = idx;
                 c->hoverClose = newClose;
                 c->hoverPlus = newPlus;
+                c->hoverScrollL = newL;
+                c->hoverScrollR = newR;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
@@ -376,8 +525,10 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MOUSELEAVE:
         if (!c) break;
-        if (c->hover != -1 || c->hoverClose != -1 || c->hoverPlus) {
+        if (c->hover != -1 || c->hoverClose != -1 || c->hoverPlus ||
+            c->hoverScrollL || c->hoverScrollR) {
             c->hover = -1; c->hoverClose = -1; c->hoverPlus = false;
+            c->hoverScrollL = false; c->hoverScrollR = false;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
@@ -424,11 +575,13 @@ static HWND Strip_Create(HWND parent) {
 // ---------- frame subclass ----------
 struct FrameCtx {
     HWND frame = nullptr;   // top-level cabinet frame (strip parent/owner)
+    HWND browserHwnd = nullptr; // HWND from IShellBrowser::GetWindow (ShellWindows match)
     HWND rebar = nullptr;   // address band; strip anchors under it
     HWND defview = nullptr; // file pane; strip starts at its left edge (nav pane stays visible)
     HWND strip = nullptr;
     IShellBrowser* browser = nullptr;
     int subId = 1;
+    int syncSkip = 0;       // ticks to skip path sync after a programmatic nav
     FrameCtx* next = nullptr;
 };
 
@@ -442,6 +595,92 @@ static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
         fc->browser->BrowseObject(pidl, SBSP_ABSOLUTE);
         CoTaskMemFree(pidl);
     }
+}
+static void MarkNavSkip(HWND frame) {
+    FrameCtx* fc = frame ? (FrameCtx*)GetPropW(frame, FRAME_PROP) : nullptr;
+    if (fc) fc->syncSkip = 3;
+}
+// Read the folder currently shown in the file pane. Returns false when the
+// view is not a filesystem folder (e.g. virtual namespace) or not ready.
+static bool GetCurrentFolderPath(FrameCtx* fc, wchar_t* out, int cch) {
+    if (!fc || !fc->frame || !out || cch <= 0) return false;
+    // Modern Explorer (DirectUI) views do not expose IPersistFolder2 or
+    // IShellFolder via GetItemObject. Enumerate ShellWindows, match the
+    // IWebBrowser2 whose HWND belongs to this frame, then read the folder
+    // path through IShellFolderViewDual -> Folder2 -> FolderItem::get_Path.
+    IShellWindows* sw = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
+                                IID_IShellWindows, (void**)&sw)) || !sw)
+        return false;
+    bool ok = false;
+    long count = 0;
+    sw->get_Count(&count);
+    for (long i = 0; i < count && !ok; ++i) {
+        VARIANT vi; VariantInit(&vi); vi.vt = VT_I4; vi.lVal = i;
+        IDispatch* disp = nullptr;
+        if (FAILED(sw->Item(vi, &disp)) || !disp) continue;
+        IWebBrowser2* wb = nullptr;
+        if (SUCCEEDED(disp->QueryInterface(IID_IWebBrowser2, (void**)&wb)) && wb) {
+            LONG_PTR hw = 0;
+            wb->get_HWND(&hw);
+            HWND w = (HWND)hw;
+            bool match = (w == fc->frame) || (w == fc->browserHwnd) ||
+                         (w && GetAncestor(w, GA_ROOT) == fc->frame);
+            if (match) {
+                IDispatch* doc = nullptr;
+                if (SUCCEEDED(wb->get_Document(&doc)) && doc) {
+                    IShellFolderViewDual* fvd = nullptr;
+                    if (SUCCEEDED(doc->QueryInterface(IID_IShellFolderViewDual,
+                                                     (void**)&fvd)) && fvd) {
+                        Folder* f = nullptr;
+                        if (SUCCEEDED(fvd->get_Folder(&f)) && f) {
+                            Folder2* f2 = nullptr;
+                            if (SUCCEEDED(f->QueryInterface(IID_Folder2, (void**)&f2))
+                                && f2) {
+                                FolderItem* self = nullptr;
+                                if (SUCCEEDED(f2->get_Self(&self)) && self) {
+                                    BSTR p = nullptr;
+                                    if (SUCCEEDED(self->get_Path(&p)) && p && p[0]) {
+                                        // Skip virtual namespace paths (::GUID).
+                                        if (p[0] != L':' || p[1] != L':') {
+                                            lstrcpynW(out, p, cch);
+                                            ok = true;
+                                        }
+                                    }
+                                    if (p) SysFreeString(p);
+                                    self->Release();
+                                }
+                                f2->Release();
+                            }
+                            f->Release();
+                        }
+                        fvd->Release();
+                    }
+                    doc->Release();
+                }
+            }
+            wb->Release();
+        }
+        disp->Release();
+    }
+    sw->Release();
+    return ok;
+}
+// Keep the active tab's path/title in sync with the real Explorer location.
+// Called from the frame timer so address-bar typing, folder clicks and
+// back/forward all get tracked without an event sink.
+static void SyncActiveTab(FrameCtx* fc) {
+    if (!fc || !fc->strip) return;
+    StripCtx* c = Strip_Get(fc->strip);
+    if (!c || c->count <= 0 || c->active < 0 || c->active >= c->count) return;
+    wchar_t cur[260] = {0};
+    if (!GetCurrentFolderPath(fc, cur, 260)) return;
+    TabInfo& t = c->tabs[c->active];
+    if (lstrcmpiW(t.path, cur) == 0) return;  // nothing changed
+    lstrcpynW(t.path, cur, 260);
+    const wchar_t* name = PathFindFileNameW(cur);
+    lstrcpynW(t.title, (name && *name) ? name : cur, 64);
+    InvalidateRect(fc->strip, nullptr, TRUE);
 }
 
 static HHOOK g_keyboardHook = nullptr;
@@ -457,12 +696,24 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_TIMER && wp == STRIP_TIMER_ID) {
         LayoutStrip(fc);  // nav-pane splitter drags fire no frame WM_SIZE
+        if (fc->syncSkip > 0) fc->syncSkip--;
+        else SyncActiveTab(fc);
         return 0;
     }
     if (msg == WM_SIZE && fc->strip) {
         LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);  // Explorer lays out first
         LayoutStrip(fc);
         return r;
+    }
+    // Wheel goes to the focused window, not the one under the cursor, so the
+    // strip never sees it on its own. Forward when the cursor is over the strip.
+    if (msg == WM_MOUSEWHEEL && fc->strip && IsWindow(fc->strip)) {
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        RECT sr; GetWindowRect(fc->strip, &sr);
+        if (PtIn(sr, pt.x, pt.y)) {
+            SendMessageW(fc->strip, WM_MOUSEWHEEL, wp, lp);
+            return 0;
+        }
     }
     if (msg == WM_NCDESTROY) {
         KillTimer(hwnd, STRIP_TIMER_ID);
@@ -623,6 +874,7 @@ static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     SampleChrome(frame);
     FrameCtx* fc = new FrameCtx();
     fc->frame = frame;
+    fc->browserHwnd = browserWin;
     fc->rebar = FindReBar(frame);
     fc->strip = Strip_Create(frame);   // overlay child of frame; pane untouched
     if (browser) { fc->browser = browser; browser->AddRef(); }
@@ -746,6 +998,8 @@ static void OpenInNewTab(const wchar_t* path) {
     lstrcpynW(t.title, (name && *name) ? name : path, 64);
     c->count++;
     c->active = c->count - 1;
+    EnsureVisible(fc->strip, c);
+    MarkNavSkip(fc->frame);
     NavigateTab(fc, t.path);
     InvalidateRect(fc->strip, nullptr, TRUE);
 }
