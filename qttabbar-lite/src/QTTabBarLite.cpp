@@ -144,8 +144,11 @@ static RECT TabRect(HWND h, int i, int stripH) {
 }
 static RECT CloseRect(HWND h, const RECT& tab, int stripH) {
     (void)stripH;
-    int sz = Strip_Scaled(h, 18);
-    int m = Strip_Scaled(h, 4);
+    // Glyph is arm 5 + pen 2 => 12px wide, same as the + icon. Box is 16px so
+    // the glyph has 2px breathing room. Margin 8 clears the tab's rounded
+    // corner (diam 12 => radius 6) so the button never spills past the tab edge.
+    int sz = Strip_Scaled(h, 16);
+    int m = Strip_Scaled(h, 8);
     int cy = (tab.top + tab.bottom) / 2;  // center on the tab, not the strip
     RECT r = {tab.right - sz - m, cy - sz / 2, tab.right - m, cy + sz / 2};
     return r;
@@ -164,12 +167,14 @@ static int HitTab(HWND h, StripCtx* c, int x, int y) {
     return -1;
 }
 
-static void DrawX(HDC hdc, const RECT& r, COLORREF col, int span, int penW) {
-    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+static void DrawX(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
+    // Same glyph metrics as DrawPlus so + and X read as one icon set.
+    int cx = (r.left + r.right) / 2;
+    int cy = (r.top + r.bottom) / 2;
     HPEN p = CreatePen(PS_SOLID, penW, col);
     HPEN op = (HPEN)SelectObject(hdc, p);
-    MoveToEx(hdc, cx - span, cy - span, nullptr); LineTo(hdc, cx + span + 1, cy + span + 1);
-    MoveToEx(hdc, cx + span, cy - span, nullptr); LineTo(hdc, cx - span - 1, cy + span + 1);
+    MoveToEx(hdc, cx - arm, cy - arm, nullptr); LineTo(hdc, cx + arm + 1, cy + arm + 1);
+    MoveToEx(hdc, cx + arm, cy - arm, nullptr); LineTo(hdc, cx - arm - 1, cy + arm + 1);
     SelectObject(hdc, op); DeleteObject(p);
 }
 static void DrawPlus(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
@@ -237,7 +242,7 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
             RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, d2, d2);
             SelectObject(hdc, ob2); SelectObject(hdc, op2);
             DeleteObject(hb); DeleteObject(hp);
-            DrawX(hdc, cr, RGB(0xFF,0xFF,0xFF), Strip_Scaled(hwnd, 3), penW);
+            DrawX(hdc, cr, RGB(0xFF,0xFF,0xFF), Strip_Scaled(hwnd, 5), penW);
         } else {
             if (hover || active) {  // subtle pill so the X reads as a button
                 COLORREF pill = Shift(fill, dark ? 14 : -14);
@@ -250,7 +255,7 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
                 SelectObject(hdc, ob2); SelectObject(hdc, op2);
                 DeleteObject(hb); DeleteObject(hp);
             }
-            DrawX(hdc, cr, (active || hover) ? fg : fgMuted, Strip_Scaled(hwnd, 3), penW);
+            DrawX(hdc, cr, (active || hover) ? fg : fgMuted, Strip_Scaled(hwnd, 5), penW);
         }
     }
     // new-tab (+) button: same chrome as tabs, glyph drawn not text
