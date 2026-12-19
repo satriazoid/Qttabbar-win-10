@@ -4,6 +4,8 @@
 #include <shobjidl.h>
 #include <shlguid.h>
 #include <shlwapi.h>
+#include <exdisp.h>
+#include <shldisp.h>
 #include <commctrl.h>
 #include <strsafe.h>
 #include <cstdlib>
@@ -105,6 +107,7 @@ enum { MAX_TABS = 32 };
 struct FrameCtx; // defined below; strip activates tabs through it
 static const wchar_t* FRAME_PROP = L"QTTabBarLiteFrameCtx";
 static void NavigateTab(FrameCtx* fc, const wchar_t* path);
+static void MarkNavSkip(HWND frame);
 struct StripCtx {
     TabInfo tabs[MAX_TABS];
     int count = 0;
@@ -294,7 +297,10 @@ static void ActivateTab(HWND strip, StripCtx* c, int idx) {
     c->active = idx;
     HWND frame = GetAncestor(strip, GA_ROOT);
     FrameCtx* fc = frame ? (FrameCtx*)GetPropW(frame, FRAME_PROP) : nullptr;
-    if (fc) NavigateTab(fc, c->tabs[idx].path);
+    if (fc) {
+        MarkNavSkip(frame);
+        NavigateTab(fc, c->tabs[idx].path);
+    }
     InvalidateRect(strip, nullptr, TRUE);
 }
 
@@ -424,11 +430,13 @@ static HWND Strip_Create(HWND parent) {
 // ---------- frame subclass ----------
 struct FrameCtx {
     HWND frame = nullptr;   // top-level cabinet frame (strip parent/owner)
+    HWND browserHwnd = nullptr; // HWND from IShellBrowser::GetWindow (ShellWindows match)
     HWND rebar = nullptr;   // address band; strip anchors under it
     HWND defview = nullptr; // file pane; strip starts at its left edge (nav pane stays visible)
     HWND strip = nullptr;
     IShellBrowser* browser = nullptr;
     int subId = 1;
+    int syncSkip = 0;       // ticks to skip path sync after a programmatic nav
     FrameCtx* next = nullptr;
 };
 
@@ -442,6 +450,92 @@ static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
         fc->browser->BrowseObject(pidl, SBSP_ABSOLUTE);
         CoTaskMemFree(pidl);
     }
+}
+static void MarkNavSkip(HWND frame) {
+    FrameCtx* fc = frame ? (FrameCtx*)GetPropW(frame, FRAME_PROP) : nullptr;
+    if (fc) fc->syncSkip = 3;
+}
+// Read the folder currently shown in the file pane. Returns false when the
+// view is not a filesystem folder (e.g. virtual namespace) or not ready.
+static bool GetCurrentFolderPath(FrameCtx* fc, wchar_t* out, int cch) {
+    if (!fc || !fc->frame || !out || cch <= 0) return false;
+    // Modern Explorer (DirectUI) views do not expose IPersistFolder2 or
+    // IShellFolder via GetItemObject. Enumerate ShellWindows, match the
+    // IWebBrowser2 whose HWND belongs to this frame, then read the folder
+    // path through IShellFolderViewDual -> Folder2 -> FolderItem::get_Path.
+    IShellWindows* sw = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
+                                IID_IShellWindows, (void**)&sw)) || !sw)
+        return false;
+    bool ok = false;
+    long count = 0;
+    sw->get_Count(&count);
+    for (long i = 0; i < count && !ok; ++i) {
+        VARIANT vi; VariantInit(&vi); vi.vt = VT_I4; vi.lVal = i;
+        IDispatch* disp = nullptr;
+        if (FAILED(sw->Item(vi, &disp)) || !disp) continue;
+        IWebBrowser2* wb = nullptr;
+        if (SUCCEEDED(disp->QueryInterface(IID_IWebBrowser2, (void**)&wb)) && wb) {
+            LONG_PTR hw = 0;
+            wb->get_HWND(&hw);
+            HWND w = (HWND)hw;
+            bool match = (w == fc->frame) || (w == fc->browserHwnd) ||
+                         (w && GetAncestor(w, GA_ROOT) == fc->frame);
+            if (match) {
+                IDispatch* doc = nullptr;
+                if (SUCCEEDED(wb->get_Document(&doc)) && doc) {
+                    IShellFolderViewDual* fvd = nullptr;
+                    if (SUCCEEDED(doc->QueryInterface(IID_IShellFolderViewDual,
+                                                     (void**)&fvd)) && fvd) {
+                        Folder* f = nullptr;
+                        if (SUCCEEDED(fvd->get_Folder(&f)) && f) {
+                            Folder2* f2 = nullptr;
+                            if (SUCCEEDED(f->QueryInterface(IID_Folder2, (void**)&f2))
+                                && f2) {
+                                FolderItem* self = nullptr;
+                                if (SUCCEEDED(f2->get_Self(&self)) && self) {
+                                    BSTR p = nullptr;
+                                    if (SUCCEEDED(self->get_Path(&p)) && p && p[0]) {
+                                        // Skip virtual namespace paths (::GUID).
+                                        if (p[0] != L':' || p[1] != L':') {
+                                            lstrcpynW(out, p, cch);
+                                            ok = true;
+                                        }
+                                    }
+                                    if (p) SysFreeString(p);
+                                    self->Release();
+                                }
+                                f2->Release();
+                            }
+                            f->Release();
+                        }
+                        fvd->Release();
+                    }
+                    doc->Release();
+                }
+            }
+            wb->Release();
+        }
+        disp->Release();
+    }
+    sw->Release();
+    return ok;
+}
+// Keep the active tab's path/title in sync with the real Explorer location.
+// Called from the frame timer so address-bar typing, folder clicks and
+// back/forward all get tracked without an event sink.
+static void SyncActiveTab(FrameCtx* fc) {
+    if (!fc || !fc->strip) return;
+    StripCtx* c = Strip_Get(fc->strip);
+    if (!c || c->count <= 0 || c->active < 0 || c->active >= c->count) return;
+    wchar_t cur[260] = {0};
+    if (!GetCurrentFolderPath(fc, cur, 260)) return;
+    TabInfo& t = c->tabs[c->active];
+    if (lstrcmpiW(t.path, cur) == 0) return;  // nothing changed
+    lstrcpynW(t.path, cur, 260);
+    const wchar_t* name = PathFindFileNameW(cur);
+    lstrcpynW(t.title, (name && *name) ? name : cur, 64);
+    InvalidateRect(fc->strip, nullptr, TRUE);
 }
 
 static HHOOK g_keyboardHook = nullptr;
@@ -457,6 +551,8 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_TIMER && wp == STRIP_TIMER_ID) {
         LayoutStrip(fc);  // nav-pane splitter drags fire no frame WM_SIZE
+        if (fc->syncSkip > 0) fc->syncSkip--;
+        else SyncActiveTab(fc);
         return 0;
     }
     if (msg == WM_SIZE && fc->strip) {
@@ -623,6 +719,7 @@ static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     SampleChrome(frame);
     FrameCtx* fc = new FrameCtx();
     fc->frame = frame;
+    fc->browserHwnd = browserWin;
     fc->rebar = FindReBar(frame);
     fc->strip = Strip_Create(frame);   // overlay child of frame; pane untouched
     if (browser) { fc->browser = browser; browser->AddRef(); }
@@ -746,6 +843,7 @@ static void OpenInNewTab(const wchar_t* path) {
     lstrcpynW(t.title, (name && *name) ? name : path, 64);
     c->count++;
     c->active = c->count - 1;
+    MarkNavSkip(fc->frame);
     NavigateTab(fc, t.path);
     InvalidateRect(fc->strip, nullptr, TRUE);
 }
