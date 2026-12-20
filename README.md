@@ -4,37 +4,37 @@ A pure-C++ extension for Windows 10/11 that adds tabbed windows inside File Expl
 No .NET Framework required, no Qt libraries. Built as a single COM server (`DllRegisterServer`)
 and registered via `IShellBrowser`.
 
-## Tampilan
+## Screenshot
 
-![Windows Explorer dengan tab strip QTTabBarLite di bawah address bar](explorer-tabstrip.png)
+![Windows Explorer with QTTabBarLite tab strip below the address bar](explorer-tabstrip.png)
 
-Bar tab muncul di bawah address/search bar, mulai dari tepi kiri file pane.
-Nav pane (Quick Access) di sebelah kiri tetap terlihat penuh.
+The tab strip appears below the address/search bar, starting from the left edge of
+the file pane. The nav pane (Quick Access) on the left stays fully visible.
 
-### Fungsi
+### Features
 
-- **Tab di dalam satu window Explorer**: klik tab untuk berpindah folder
-  (`IShellBrowser::BrowseObject`), tanpa membuka window baru.
-- **`Ctrl+TAB` / `Ctrl+Shift+TAB`**: pindah tab lewat hook keyboard thread-local Explorer.
-- **Tombol `+`**: membuka folder picker; folder terpilih jadi tab baru.
-- **Klik kanan folder, pilih "Open in new tab"**: context-menu handler; juga di background folder.
-- **Tutup tab**: klik `x` pada tab (hover = merah), atau klik tengah pada tab.
+- **Tabs within one Explorer window**: click a tab to switch folders
+  (`IShellBrowser::BrowseObject`), without opening a new window.
+- **`Ctrl+TAB` / `Ctrl+Shift+TAB`**: switch tabs via a thread-local Explorer keyboard hook.
+- **`+` button**: opens a folder picker; the selected folder becomes a new tab.
+- **Right-click a folder, choose "Open in new tab"**: context-menu handler; also works on the folder background.
+- **Close a tab**: click the `x` on the tab (red on hover), or middle-click the tab.
 
-### Pembaruan terakhir
+### Recent updates
 
-- Strip tidak lagi menimpa **Quick Access**: anchor pindah ke tepi kiri file
-  pane (`SHELLDLL_DefView`), dan ikut menyesuaikan saat splitter nav pane digeser
-  (refresh timer 500 ms).
-- **Resize tanpa flash putih**: strip dipindah dengan `SWP_NOREDRAW` + repaint
-  no-erase, dibuat hidden lalu diposisikan sebelum tampil pertama.
-- **Icon `x` dan `+` digambar ulang rapi**: glyph vektor di tengah rect-nya
-  sendiri, center vertikal ikut center tab; `x` punya pill bg saat tab
-  aktif/hover dan merah penuh saat hover close.
-- **Skema warna ikut Explorer**: tema terang/gelap dibaca dari registry
-  (`AppsUseLightTheme`); tab aktif bergradasi dari chrome + aksen biru atas,
-  font Segoe UI, judul panjang di-ellipsis.
-- Tradeoff overlay tetap ada: baris atas file pane (~29px logis, header kolom
-  di Details view) tertutup strip; isi folder tidak berubah.
+- Strip no longer covers **Quick Access**: the anchor moved to the left edge of
+  the file pane (`SHELLDLL_DefView`), and it follows when the nav-pane splitter is
+  dragged (500 ms refresh timer).
+- **Resize without white flash**: the strip is moved with `SWP_NOREDRAW` + repaint
+  with no erase; it is hidden and positioned before first appearing.
+- **`x` and `+` icons redrawn cleanly**: vector glyphs centered in their own rects,
+  vertically centered on the tab; `x` has a pill background when the tab is
+  active/hover, solid red when hovered to close.
+- **Color scheme follows Explorer**: light/dark theme read from the registry
+  (`AppsUseLightTheme`); active tab gradients from chrome with a blue top accent,
+  Segoe UI font, long titles ellipsized.
+- Overlay tradeoff remains: the top row of the file pane (~29 logical px, the
+  column header in Details view) is covered by the strip; folder contents unchanged.
 
 ## Features (core only)
 - Create / delete / close tabs.
@@ -65,14 +65,14 @@ Output: `build\QTTabBarLite.dll` (x64, single DLL). MinGW builds link the C++ ru
 The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceObjects` entry (File Explorer loads tab extensions via ShellServiceObjects, not the legacy IE BHO).
 
 ## Test (Phase 4 checklist)
-| # | Aksi | Harapan |
+| # | Action | Expected |
 |---|---|---|
-| 1 | `dumpbin /exports QTTabBarLite.dll` | 4 export: DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer |
-| 2 | `regsvr32 /s /u QTTabBarLite.dll` | tidak crash, exit 0 |
-| 3 | `reg query HKCR\CLSID\{71544241-0001-0000-0000-000000000001\}\InprocServer32` | key ada, default = path DLL |
-| 4 | Restart explorer, tab strip muncul di atas pane | |
-| 5 | Tab switch Ctrl+TAB, middle-click tutup, scroll tab | |
-| 6 | Event Viewer tanpa error | |
+| 1 | `dumpbin /exports QTTabBarLite.dll` | 4 exports: DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer |
+| 2 | `regsvr32 /s /u QTTabBarLite.dll` | no crash, exit 0 |
+| 3 | `reg query HKCR\CLSID\{71544241-0001-0000-0000-000000000001\}\InprocServer32` | key exists, default = DLL path |
+| 4 | Restart explorer, tab strip appears above the pane | |
+| 5 | Tab switch Ctrl+TAB, middle-click close, scroll tab | |
+| 6 | Event Viewer with no errors | |
 
 ## Known issues (v1)
 - Tab click / Ctrl+TAB navigate the Explorer pane via `IShellBrowser::BrowseObject`.
