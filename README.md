@@ -8,17 +8,17 @@ and registered via `IShellBrowser`.
 
 ![Windows Explorer dengan tab strip QTTabBarLite di bawah address bar](explorer-tabstrip.png)
 
-Bar tab muncul di bawah address/search bar, mulai dari tepi kiri file pane —
-nav pane (Quick Access) di sebelah kiri tetap terlihat penuh.
+Bar tab muncul di bawah address/search bar, mulai dari tepi kiri file pane.
+Nav pane (Quick Access) di sebelah kiri tetap terlihat penuh.
 
 ### Fungsi
 
-- **Tab di dalam satu window Explorer** — klik tab untuk berpindah folder
+- **Tab di dalam satu window Explorer**: klik tab untuk berpindah folder
   (`IShellBrowser::BrowseObject`), tanpa membuka window baru.
-- **`Ctrl+TAB` / `Ctrl+Shift+TAB`** — pindah tab lewat hook keyboard thread-local Explorer.
-- **Tombol `+`** — membuka folder picker; folder terpilih jadi tab baru.
-- **Klik kanan folder → "Open in new tab"** — context-menu handler; juga di background folder.
-- **Tutup tab** — klik `x` pada tab (hover = merah), atau klik tengah pada tab.
+- **`Ctrl+TAB` / `Ctrl+Shift+TAB`**: pindah tab lewat hook keyboard thread-local Explorer.
+- **Tombol `+`**: membuka folder picker; folder terpilih jadi tab baru.
+- **Klik kanan folder, pilih "Open in new tab"**: context-menu handler; juga di background folder.
+- **Tutup tab**: klik `x` pada tab (hover = merah), atau klik tengah pada tab.
 
 ### Pembaruan terakhir
 
@@ -70,7 +70,7 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
 | 1 | `dumpbin /exports QTTabBarLite.dll` | 4 export: DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer |
 | 2 | `regsvr32 /s /u QTTabBarLite.dll` | tidak crash, exit 0 |
 | 3 | `reg query HKCR\CLSID\{71544241-0001-0000-0000-000000000001\}\InprocServer32` | key ada, default = path DLL |
-| 4 | Restart explorer → tab strip muncul di atas pane | |
+| 4 | Restart explorer, tab strip muncul di atas pane | |
 | 5 | Tab switch Ctrl+TAB, middle-click tutup, scroll tab | |
 | 6 | Event Viewer tanpa error | |
 
