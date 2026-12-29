@@ -95,14 +95,6 @@ Qtabbar/
 ├── build/
 ├── configs/
 │   └── QTTabBarLiteConfig.xml
-├── docs/
-│   ├── README.md
-│   ├── architecture.md
-│   ├── build.md
-│   ├── known-issues.md
-│   ├── prd.md
-│   ├── release.md
-│   └── roadmap.md
 ├── include/
 │   └── QTTabBarLite.h
 ├── qttabbar-lite/
@@ -141,8 +133,7 @@ Qtabbar/
 - Root and `qttabbar-lite/` each ship a CMakeLists.txt that build the same DLL from the same single source.
 - Registration is per-user (HKCU, no admin); the `.reg` paths are the system-wide (admin) alternative.
 - Tabs are per-window: no cross-window sync, no tab history.
-- Full design in `docs/` (PRD, architecture, build, roadmap, release, known issues); test matrix in `TESTPLAN.md`.
-- No LICENSE file is included yet.
+- Test matrix in `TESTPLAN.md`.
 
 ## Author
 
@@ -150,4 +141,4 @@ satriazoid - GitHub: `satriazoid`
 
 ## License
 
-No license file is included in the repository yet.
+This project is licensed under the [MIT License](LICENSE).
