@@ -33,8 +33,10 @@ the file pane. The nav pane (Quick Access) on the left stays fully visible.
 - **Color scheme follows Explorer**: light/dark theme read from the registry
   (`AppsUseLightTheme`); active tab gradients from chrome with a blue top accent,
   Segoe UI font, long titles ellipsized.
-- Overlay tradeoff remains: the top row of the file pane (~29 logical px, the
-  column header in Details view) is covered by the strip; folder contents unchanged.
+- File pane shifted down by the strip height: the DefView host's proposed
+  rect is adjusted in `WM_WINDOWPOSCHANGING`, so the pane's top row (column
+  headers in Details view, first icon row in Large/Medium/Tiles) stays visible
+  below the strip instead of being covered.
 
 ## Features (core only)
 - Create / delete / close tabs.
@@ -81,14 +83,16 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
   CLSID `{...0002}`). Also on folder background.
 - Strip background matches Explorer's theme (reads `AppsUseLightTheme`); tabs
   use adaptive colors so nothing clashes with Explorer's own scheme.
-- Strip is an overlay child of the frame, anchored under the address band and
+- Strip is a child of the frame, anchored under the address band and
   starting at the file pane's left edge, so the nav pane (Quick Access) stays
-  visible; the DirectUI file pane is never resized. Moved with `SWP_NOREDRAW`
-  + no-erase repaint (no white flash on resize). Tradeoff: it covers ~29px of
-  the file pane's top row (column headers in Details view); contents stay intact.
+  visible. The file pane's host rect is adjusted in its
+  `WM_WINDOWPOSCHANGING` so the pane starts below the strip; the pane window
+  is never moved directly (Explorer's layout accumulates external moves).
+  Moved with `SWP_NOREDRAW` + no-erase repaint (no white flash on resize).
 - Tabs are rounded Segoe UI chips with ellipsis titles; the close `x` and the
   new-tab `+` are vector glyphs with their own hover states and hit rects.
-- Tabs are per-window; no cross-window sync, no drag-reorder, no history.
+- Tabs are per-window; no cross-window sync, no history. Tabs can be
+  drag-reordered by dragging a tab left/right past its neighbour.
 - Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
 - Static MinGW link with -Os produces ~785 KB. Size not a constraint; layout follows Explorer's own scheme (overlay below the search/address row, DirectUI intact).
 - Shell-service `IShellService` is declared locally (MinGW's `shdeprecated.h` ships a different `IShellService`).

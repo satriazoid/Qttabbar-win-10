@@ -1,3 +1,4 @@
+#define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
 #include <shlobj.h>
@@ -10,6 +11,7 @@
 #include <strsafe.h>
 #include <cstdlib>
 #include <cerrno>
+#include <gdiplus.h>
 
 // {71544241-0001-0000-0000-000000000001}
 static const CLSID CLSID_QTTabBarLite =
@@ -118,6 +120,13 @@ struct StripCtx {
     int scrollX = 0;     // horizontal scroll offset in px (0 = leftmost)
     bool hoverScrollL = false;
     bool hoverScrollR = false;
+    bool dragging = false;   // a tab is being dragged to reorder it
+    int dragIndex = -1;      // current index of the tab being dragged
+    bool pressActive = false; // left button held; becomes a drag past the move threshold
+    int downX = 0, downY = 0;
+    int downTab = -1;        // tab under the press (-1 = none), action fires on LBUTTONUP
+    bool downClose = false;
+    bool downPlus = false;
 };
 
 static StripCtx* Strip_Get(HWND h) { return (StripCtx*)GetWindowLongPtrW(h, GWLP_USERDATA); }
@@ -228,33 +237,55 @@ static int HitTab(HWND h, StripCtx* c, int x, int y) {
     return -1;
 }
 
+// GDI+ is initialized lazily on first glyph draw: GdiplusStartup must not run
+// inside DllMain (loader lock), and Explorer's UI thread is the only caller.
+static ULONG_PTR g_gdipToken = 0;
+static void Gdip_Ensure() {
+    static LONG state = 0; // 0 = not started, 1 = starting/started
+    if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+        Gdiplus::GdiplusStartupInput in;
+        Gdiplus::GdiplusStartup(&g_gdipToken, &in, nullptr);
+    }
+}
+
 static void DrawX(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
     // Same glyph metrics as DrawPlus so + and X read as one icon set.
-    int cx = (r.left + r.right) / 2;
-    int cy = (r.top + r.bottom) / 2;
-    HPEN p = CreatePen(PS_SOLID, penW, col);
-    HPEN op = (HPEN)SelectObject(hdc, p);
-    MoveToEx(hdc, cx - arm, cy - arm, nullptr); LineTo(hdc, cx + arm + 1, cy + arm + 1);
-    MoveToEx(hdc, cx + arm, cy - arm, nullptr); LineTo(hdc, cx - arm - 1, cy + arm + 1);
-    SelectObject(hdc, op); DeleteObject(p);
+    Gdip_Ensure();
+    using namespace Gdiplus;
+    Graphics g(hdc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    Pen pen(Color(255, GetRValue(col), GetGValue(col), GetBValue(col)), (REAL)penW);
+    pen.SetAlignment(PenAlignmentInset);
+    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    REAL cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f, a = (REAL)arm;
+    g.DrawLine(&pen, cx - a, cy - a, cx + a, cy + a);
+    g.DrawLine(&pen, cx + a, cy - a, cx - a, cy + a);
 }
 static void DrawPlus(HDC hdc, const RECT& r, COLORREF col, int arm, int penW) {
-    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    HPEN p = CreatePen(PS_SOLID, penW, col);
-    HPEN op = (HPEN)SelectObject(hdc, p);
-    MoveToEx(hdc, cx - arm, cy, nullptr); LineTo(hdc, cx + arm + 1, cy);
-    MoveToEx(hdc, cx, cy - arm, nullptr); LineTo(hdc, cx, cy + arm + 1);
-    SelectObject(hdc, op); DeleteObject(p);
+    Gdip_Ensure();
+    using namespace Gdiplus;
+    Graphics g(hdc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    Pen pen(Color(255, GetRValue(col), GetGValue(col), GetBValue(col)), (REAL)penW);
+    pen.SetAlignment(PenAlignmentInset);
+    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    REAL cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f, a = (REAL)arm;
+    g.DrawLine(&pen, cx - a, cy, cx + a, cy);
+    g.DrawLine(&pen, cx, cy - a, cx, cy + a);
 }
 // Chevron for the scroll arrows: same arm/pen metrics as + and X.
 static void DrawChevron(HDC hdc, const RECT& r, COLORREF col, int arm, int penW, bool left) {
-    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    int dx = left ? -arm / 2 : arm / 2;
-    HPEN p = CreatePen(PS_SOLID, penW, col);
-    HPEN op = (HPEN)SelectObject(hdc, p);
-    MoveToEx(hdc, cx - dx, cy - arm, nullptr); LineTo(hdc, cx + dx, cy);
-    MoveToEx(hdc, cx + dx, cy, nullptr); LineTo(hdc, cx - dx, cy + arm);
-    SelectObject(hdc, op); DeleteObject(p);
+    Gdip_Ensure();
+    using namespace Gdiplus;
+    Graphics g(hdc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    Pen pen(Color(255, GetRValue(col), GetGValue(col), GetBValue(col)), (REAL)penW);
+    pen.SetAlignment(PenAlignmentInset);
+    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    REAL cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
+    REAL dx = left ? -(REAL)arm / 2 : (REAL)arm / 2, a = (REAL)arm;
+    g.DrawLine(&pen, cx - dx, cy - a, cx + dx, cy);
+    g.DrawLine(&pen, cx + dx, cy, cx - dx, cy + a);
 }
 
 static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
@@ -288,19 +319,22 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
     for (int i = 0; i < c->count; ++i) {
         bool active = (i == c->active);
         bool hover = (i == c->hover);
+        bool closeHot = (i == c->hoverClose);
         RECT r = TabRect(hwnd, c, i, stripH);
         if (r.right <= viewL || r.left >= viewR) continue;  // fully off-screen
-        COLORREF fill = active ? Shift(g_chromeBg, dark ? 26 : 12)
+        COLORREF fill = closeHot ? RGB(0xE8,0x11,0x23)
+                       : active ? Shift(g_chromeBg, dark ? 26 : 12)
                       : hover ? Shift(g_chromeBg, dark ? 12 : -10)
                               : g_chromeBg;
         HBRUSH b = CreateSolidBrush(fill);
-        HPEN p = CreatePen(PS_SOLID, 1, (active || hover) ? line : g_chromeBg);
+        HPEN p = CreatePen(PS_SOLID, 1, closeHot ? RGB(0xE8,0x11,0x23)
+                                              : (active || hover) ? line : g_chromeBg);
         HGDIOBJ ob = SelectObject(hdc, b);
         HGDIOBJ open = SelectObject(hdc, p);
         RoundRect(hdc, r.left, r.top, r.right, r.bottom, diam, diam);
         SelectObject(hdc, ob); SelectObject(hdc, open);
         DeleteObject(b); DeleteObject(p);
-        if (active) { // accent bar inset from rounded corners
+        if (active && !closeHot) { // accent bar inset from rounded corners
             HPEN pa = CreatePen(PS_SOLID, Strip_Scaled(hwnd, 3), accent);
             HPEN oa = (HPEN)SelectObject(hdc, pa);
             int ins = Strip_Scaled(hwnd, 8);
@@ -311,32 +345,13 @@ static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
         RECT cr = CloseRect(hwnd, r, stripH);
         RECT tr = {r.left + Strip_Scaled(hwnd, 10), r.top, cr.left - Strip_Scaled(hwnd, 6), r.bottom};
         if (tr.right > tr.left) {
-            SetTextColor(hdc, active ? fg : fgMuted);
+            SetTextColor(hdc, closeHot ? RGB(0xFF,0xFF,0xFF) : (active ? fg : fgMuted));
             DrawTextW(hdc, c->tabs[i].title, -1, &tr,
                       DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
         if (i == c->hoverClose) {
-            HBRUSH hb = CreateSolidBrush(RGB(0xE8,0x11,0x23));
-            HPEN hp = CreatePen(PS_SOLID, 1, RGB(0xE8,0x11,0x23));
-            HGDIOBJ ob2 = SelectObject(hdc, hb);
-            HGDIOBJ op2 = SelectObject(hdc, hp);
-            int d2 = Strip_Scaled(hwnd, 10);
-            RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, d2, d2);
-            SelectObject(hdc, ob2); SelectObject(hdc, op2);
-            DeleteObject(hb); DeleteObject(hp);
             DrawX(hdc, cr, RGB(0xFF,0xFF,0xFF), Strip_Scaled(hwnd, 5), penW);
         } else {
-            if (hover || active) {  // subtle pill so the X reads as a button
-                COLORREF pill = Shift(fill, dark ? 14 : -14);
-                HBRUSH hb = CreateSolidBrush(pill);
-                HPEN hp = CreatePen(PS_SOLID, 1, pill);
-                HGDIOBJ ob2 = SelectObject(hdc, hb);
-                HGDIOBJ op2 = SelectObject(hdc, hp);
-                int d2 = Strip_Scaled(hwnd, 10);
-                RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, d2, d2);
-                SelectObject(hdc, ob2); SelectObject(hdc, op2);
-                DeleteObject(hb); DeleteObject(hp);
-            }
             DrawX(hdc, cr, (active || hover) ? fg : fgMuted, Strip_Scaled(hwnd, 5), penW);
         }
     }
@@ -462,33 +477,54 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             int idx = HitTab(hwnd, c, x, y);
-            if (idx >= 0) {
-                if (PtIn(CloseRect(hwnd, TabRect(hwnd, c, idx, sh), sh), x, y)) {
-                    for (int i = idx; i < c->count - 1; ++i)
-                        c->tabs[i] = c->tabs[i + 1];
-                    c->count--;
-                    if (c->count == 0) c->active = 0;
-                    else if (c->active >= c->count) c->active = c->count - 1;
-                    if (c->hover >= c->count) c->hover = -1;
-                    c->hoverClose = -1;
-                    EnsureVisible(hwnd, c);
-                } else {
-                    ActivateTab(hwnd, c, idx);
-                }
-                InvalidateRect(hwnd, nullptr, FALSE);
-            } else if (PtIn(PlusRect(hwnd, c, sh), x, y)) {
-                if (c->count < MAX_TABS) {
-                    wchar_t folder[260];
-                    if (PickFolder(hwnd, folder, 260)) {
-                        lstrcpynW(c->tabs[c->count].path, folder, 260);
-                        const wchar_t* name = PathFindFileNameW(folder);
-                        lstrcpynW(c->tabs[c->count].title, (name && *name) ? name : folder, 64);
-                        c->count++;
-                        ActivateTab(hwnd, c, c->count - 1);
+            bool onClose = (idx >= 0 &&
+                           PtIn(CloseRect(hwnd, TabRect(hwnd, c, idx, sh), sh), x, y));
+            bool onPlus = (idx < 0) && PtIn(PlusRect(hwnd, c, sh), x, y);
+            // Defer the click action to LBUTTONUP so a press that moves past the
+            // threshold becomes a strip drag instead (grab any spot to move it).
+            c->pressActive = true;
+            c->downX = x; c->downY = y;
+            c->downTab = onPlus ? -1 : idx;
+            c->downClose = onClose;
+            c->downPlus = onPlus;
+            SetCapture(hwnd);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (!c) break; {
+            if (c->dragging) {
+                c->dragging = false;
+            } else if (c->pressActive) {
+                if (c->downPlus) {
+                    if (c->count < MAX_TABS) {
+                        wchar_t folder[260];
+                        if (PickFolder(hwnd, folder, 260)) {
+                            lstrcpynW(c->tabs[c->count].path, folder, 260);
+                            const wchar_t* name = PathFindFileNameW(folder);
+                            lstrcpynW(c->tabs[c->count].title, (name && *name) ? name : folder, 64);
+                            c->count++;
+                            ActivateTab(hwnd, c, c->count - 1);
+                        }
                     }
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (c->downTab >= 0) {
+                    if (c->downClose) {
+                        for (int i = c->downTab; i < c->count - 1; ++i)
+                            c->tabs[i] = c->tabs[i + 1];
+                        c->count--;
+                        if (c->count == 0) c->active = 0;
+                        else if (c->active >= c->count) c->active = c->count - 1;
+                        if (c->hover >= c->count) c->hover = -1;
+                        c->hoverClose = -1;
+                        EnsureVisible(hwnd, c);
+                    } else {
+                        ActivateTab(hwnd, c, c->downTab);
+                    }
+                    InvalidateRect(hwnd, nullptr, FALSE);
                 }
-                InvalidateRect(hwnd, nullptr, FALSE);
             }
+            c->pressActive = false;
+            ReleaseCapture();
         }
         return 0;
     case WM_MOUSEWHEEL:
@@ -502,6 +538,30 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE:
         if (!c) break; {
             int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            if (c->pressActive && !c->dragging && c->downTab >= 0 && !c->downClose) {
+                int dx = x - c->downX;
+                if (dx > 4 || dx < -4) {  // moved past threshold: tab press becomes a tab drag
+                    c->dragging = true;
+                    c->dragIndex = c->downTab;
+                }
+            }
+            if (c->dragging) {
+                // Live-reorder: as the pointer crosses tab boundaries, swap the
+                // dragged tab with the one it passes over.
+                int sh = TabHpx(hwnd);
+                int overIdx = HitTab(hwnd, c, x, y);
+                if (overIdx >= 0 && overIdx != c->dragIndex) {
+                    TabInfo t = c->tabs[c->dragIndex];
+                    c->tabs[c->dragIndex] = c->tabs[overIdx];
+                    c->tabs[overIdx] = t;
+                    if (c->active == c->dragIndex) c->active = overIdx;
+                    else if (c->active == overIdx) c->active = c->dragIndex;
+                    c->dragIndex = overIdx;
+                    c->hover = overIdx;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
             int sh = TabHpx(hwnd);
             RECT rc; GetClientRect(hwnd, &rc);
             bool scroll = NeedsScroll(hwnd, c, rc.right);
@@ -582,6 +642,9 @@ struct FrameCtx {
     IShellBrowser* browser = nullptr;
     int subId = 1;
     int syncSkip = 0;       // ticks to skip path sync after a programmatic nav
+    int anchorY = -1;       // cached strip top from the ReBar bottom (absolute, never drifts)
+    HWND hostSub = nullptr; // DefView host (CtrlNotifySink) subclassed by HostProc
+    HWND defSub = nullptr;  // DefView subclassed by DefViewSizeProc
     FrameCtx* next = nullptr;
 };
 
@@ -809,10 +872,62 @@ static HWND FindDefView(HWND root) {
     return c.found;
 }
 
-// Overlay layout: strip sits under the address band, starting at the file
+// Explorer's DirectUI layout positions the DefView host (CtrlNotifySink)
+// inside DirectUIHWND with absolute proposals (x=navWidth, y=0, size=rest),
+// confirmed by logging its WM_WINDOWPOSCHANGING during resizes. Reserve the
+// strip height by adjusting that proposal here: y += stripH, cy -= stripH.
+// DirectUI recomputes the proposal from its own layout state on the next
+// pass (it does not read back the HWND rect), so repeated passes cannot
+// accumulate — unlike moving DefView from a timer, which Explorer's frame
+// layout re-adds on every pass (measured drift +189/+162 per push).
+static LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                 UINT_PTR /*idSubclass*/, DWORD_PTR refData) {
+    if (msg == WM_WINDOWPOSCHANGING && lp) {
+        FrameCtx* fc = (FrameCtx*)refData;
+        WINDOWPOS* p = (WINDOWPOS*)lp;
+        if (fc && fc->strip && !(p->flags & (SWP_NOMOVE | SWP_NOSIZE)) &&
+            p->y >= -2 && p->y <= 2) {
+            int h = TabHpx(fc->frame);
+            if (p->cy > h + 40) {
+                p->y += h;
+                p->cy -= h;
+            }
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+// The host sizes DefView from its own (unadjusted) layout rect, so DefView
+// can be taller than the adjusted host and its bottom row is clipped.
+// Clamp DefView's proposed height to the host's client height; proposals
+// that already fit are left untouched.
+static LRESULT CALLBACK DefViewSizeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                        UINT_PTR /*idSubclass*/, DWORD_PTR refData) {
+    if (msg == WM_WINDOWPOSCHANGING && lp) {
+        FrameCtx* fc = (FrameCtx*)refData;
+        WINDOWPOS* p = (WINDOWPOS*)lp;
+        HWND host = GetParent(hwnd);
+        if (fc && host && host == fc->hostSub &&
+            !(p->flags & (SWP_NOMOVE | SWP_NOSIZE))) {
+            RECT hc; GetClientRect(host, &hc);
+            if (p->cy > hc.bottom && p->y + p->cy > hc.bottom) {
+                p->cy = hc.bottom - p->y;
+            }
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+// Strip layout: the strip sits under the address band, starting at the file
 // pane's left edge so the nav pane (Quick Access tree) is never covered.
-// The DirectUI pane itself is not resized. SWP_NOREDRAW + no-erase repaint
-// avoids the white flash MoveWindow(TRUE) caused on resize.
+// The strip top is an absolute anchor taken from the ReBar bottom and cached
+// in FrameCtx; it is never derived from the pane position, so repeated
+// layout ticks cannot drift the strip downward. The strip's height is
+// reserved inside Explorer's own layout by adjusting the DefView host's
+// proposed rect in WM_WINDOWPOSCHANGING (HostProc below); the pane window
+// itself is never moved from a timer, because Explorer's frame layout
+// re-adds external moves on every pass (measured drift), and DefView never
+// receives WM_WINDOWPOSCHANGING (Explorer sizes it through its host).
 static void LayoutStrip(FrameCtx* fc) {
     if (!fc || !fc->strip || !fc->frame || !IsWindow(fc->strip)) return;
     HWND frame = fc->frame;
@@ -820,30 +935,70 @@ static void LayoutStrip(FrameCtx* fc) {
     if (rc.right <= 0 || rc.bottom <= 0) return;
     if (!fc->rebar || !IsWindow(fc->rebar)) fc->rebar = FindReBar(frame);
     if (!fc->defview || !IsWindow(fc->defview)) fc->defview = FindDefView(frame);
-    int x = 0, y = 0;
+
+    int anchorX = 0, anchorY = -1;
+    RECT dr = {};
+    POINT dtl = {};
     if (fc->rebar && IsWindow(fc->rebar)) {
         RECT rr; GetWindowRect(fc->rebar, &rr);
         POINT tl = {rr.left, rr.bottom}; ScreenToClient(frame, &tl);
-        x = tl.x; y = tl.y;
+        anchorX = tl.x; anchorY = tl.y;
+        fc->anchorY = anchorY;
     }
     if (fc->defview && IsWindow(fc->defview)) {
-        RECT dr; GetWindowRect(fc->defview, &dr);
-        POINT tl = {dr.left, dr.top}; ScreenToClient(frame, &tl);
-        x = tl.x;
-        if (y == 0) y = tl.y;
+        GetWindowRect(fc->defview, &dr);
+        dtl = {dr.left, dr.top}; ScreenToClient(frame, &dtl);
+        anchorX = dtl.x;
+        if (anchorY < 0)
+            anchorY = fc->anchorY >= 0 ? fc->anchorY : dtl.y;
     }
+    if (anchorY < 0) return;  // no anchor yet; try again next tick
+
+    int x = anchorX, y = anchorY;
     if (x < 0) x = 0;
     if (x > rc.right - 80) x = rc.right > 80 ? rc.right - 80 : 0;
     int w = rc.right - x, h = TabHpx(frame);
-    // skip when already placed (timer ticks; avoid needless repaints)
+
     RECT cur; GetWindowRect(fc->strip, &cur);
     POINT ctl = {cur.left, cur.top}; ScreenToClient(frame, &ctl);
+    RECT oldClient = {ctl.x, ctl.y, ctl.x + (cur.right - cur.left),
+                      ctl.y + (cur.bottom - cur.top)};
     bool vis = (GetWindowLongPtrW(fc->strip, GWL_STYLE) & WS_VISIBLE) != 0;
-    if (vis && ctl.x == x && ctl.y == y && (cur.right - cur.left) == w && (cur.bottom - cur.top) == h)
-        return;
-    SetWindowPos(fc->strip, HWND_TOP, x, y, w, h, SWP_NOREDRAW | SWP_NOOWNERZORDER);
-    if (!vis) ShowWindow(fc->strip, SW_SHOWNOACTIVATE);
-    InvalidateRect(fc->strip, nullptr, FALSE);
+    bool placed = vis && ctl.x == x && ctl.y == y &&
+                  (cur.right - cur.left) == w && (cur.bottom - cur.top) == h;
+    if (!placed) {
+        // Erase the vacated rect first; SWP_NOREDRAW alone leaves a ghost bar.
+        InvalidateRect(frame, &oldClient, TRUE);
+        SetWindowPos(fc->strip, HWND_TOP, x, y, w, h, SWP_NOREDRAW | SWP_NOOWNERZORDER);
+        if (!vis) ShowWindow(fc->strip, SW_SHOWNOACTIVATE);
+        InvalidateRect(fc->strip, nullptr, FALSE);
+    }
+
+    // Reserve the strip height inside Explorer's own layout: subclass the
+    // DefView host (CtrlNotifySink) once and adjust its proposed rect in
+    // WM_WINDOWPOSCHANGING (HostProc); also clamp DefView to the host's
+    // client height (DefViewSizeProc). A recreated host/DefView is
+    // re-subclassed on a later tick. Never move these windows from a timer:
+    // Explorer's frame layout re-adds external moves on every pass.
+    if (fc->defview && IsWindow(fc->defview)) {
+        HWND host = GetParent(fc->defview);
+        if (host && host != frame && fc->hostSub != host) {
+            SetWindowSubclass(host, HostProc, 1, (DWORD_PTR)fc);
+            fc->hostSub = host;
+            HWND hp = GetParent(host);
+            // Nudge the host with its current rect so the reserve applies
+            // immediately instead of waiting for Explorer's next layout pass.
+            RECT hr; GetWindowRect(host, &hr);
+            POINT ht = {hr.left, hr.top};
+            if (hp) ScreenToClient(hp, &ht);
+            SetWindowPos(host, nullptr, ht.x, ht.y, hr.right - hr.left,
+                         hr.bottom - hr.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (fc->defSub != fc->defview) {
+            SetWindowSubclass(fc->defview, DefViewSizeProc, 1, (DWORD_PTR)fc);
+            fc->defSub = fc->defview;
+        }
+    }
 }
 
 // Detect Explorer's theme from the registry (reliable even when the window is
