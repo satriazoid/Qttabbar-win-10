@@ -1,4 +1,4 @@
-# QTTabBarLite — Test Plan (Phase 4)
+# QTTabBarLite - Test Plan (Phase 4)
 
 Target: Windows 10 IoT Enterprise LTSC 2021 (10.0.19044) atau Windows 11 2H22.
 

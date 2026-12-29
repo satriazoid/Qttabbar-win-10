@@ -34,7 +34,7 @@ struct IShellService : public IUnknown {
 static HINSTANCE g_hInst = nullptr;
 static LONG g_lockCount = 0;
 
-// ---------- config ----------
+// config
 struct Cfg {
     int tabW = 120;
     int tabH = 29;
@@ -98,7 +98,7 @@ static void Cfg_Load() {
     // stay correct in dark/light mode. Stale light values would break dark mode.
 }
 
-// ---------- strip ----------
+// strip
 static const wchar_t* STRIP_CLASS = L"QTTabBarLiteTabStrip";
 struct TabInfo {
     wchar_t title[64];
@@ -632,7 +632,7 @@ static HWND Strip_Create(HWND parent) {
     return h;
 }
 
-// ---------- frame subclass ----------
+// frame subclass
 struct FrameCtx {
     HWND frame = nullptr;   // top-level cabinet frame (strip parent/owner)
     HWND browserHwnd = nullptr; // HWND from IShellBrowser::GetWindow (ShellWindows match)
@@ -878,7 +878,7 @@ static HWND FindDefView(HWND root) {
 // strip height by adjusting that proposal here: y += stripH, cy -= stripH.
 // DirectUI recomputes the proposal from its own layout state on the next
 // pass (it does not read back the HWND rect), so repeated passes cannot
-// accumulate — unlike moving DefView from a timer, which Explorer's frame
+// accumulate; unlike moving DefView from a timer, which Explorer's frame
 // layout re-adds on every pass (measured drift +189/+162 per push).
 static LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                  UINT_PTR /*idSubclass*/, DWORD_PTR refData) {
@@ -1043,7 +1043,7 @@ static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     SetTimer(frame, STRIP_TIMER_ID, 500, nullptr);
 }
 
-// ---------- COM object ----------
+// COM object
 class QTTabBarLite : public IShellService, public IObjectWithSite {
 public:
     QTTabBarLite() { InterlockedIncrement(&g_lockCount); }
@@ -1114,7 +1114,7 @@ private:
     IUnknown* m_site = nullptr;
 };
 
-// ---------- class factory ----------
+// class factory
 class QTTabBarFactory : public IClassFactory {
 public:
     QTTabBarFactory() { InterlockedIncrement(&g_lockCount); }
@@ -1140,7 +1140,7 @@ public:
     STDMETHODIMP LockServer(BOOL) { return S_OK; }
 };
 
-// ---------- shared: open folder in a new tab of the active frame ----------
+// shared: open folder in a new tab of the active frame
 static void OpenInNewTab(const wchar_t* path) {
     if (!path || !path[0]) return;
     FrameCtx* fc = g_frame ? (FrameCtx*)GetPropW(g_frame, FRAME_PROP) : nullptr;
@@ -1159,7 +1159,7 @@ static void OpenInNewTab(const wchar_t* path) {
     InvalidateRect(fc->strip, nullptr, TRUE);
 }
 
-// ---------- context-menu handler (right-click folder -> new tab) ----------
+// context-menu handler (right-click folder -> new tab)
 class QTTabMenu : public IShellExtInit, public IContextMenu {
 public:
     QTTabMenu() { InterlockedIncrement(&g_lockCount); }
@@ -1232,7 +1232,7 @@ private:
     wchar_t m_path[260] = {0};
 };
 
-// ---------- context-menu factory ----------
+// context-menu factory
 class QTTabMenuFactory : public IClassFactory {
 public:
     QTTabMenuFactory() { InterlockedIncrement(&g_lockCount); }
@@ -1256,7 +1256,7 @@ public:
     STDMETHODIMP LockServer(BOOL) { return S_OK; }
 };
 
-// ---------- exports ----------
+// exports
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv) {
     IClassFactory* f = nullptr;
     if (rclsid == CLSID_QTTabBarLite) f = new QTTabBarFactory();

@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================================
-rem QTTabBarLite — Deploy script (Phase 5)
+rem QTTabBarLite - Deploy script (Phase 5)
 rem ============================================================================
 rem Copies DLL + config, registers server, launches Explorer.
 rem Requires: QTTabBarLite.dll and QTTabBarLiteConfig.dll alongside this script.
@@ -26,9 +26,9 @@ start "" explorer.exe
 echo.
 echo ============================================================================
 echo Deployment complete.
-echo 1. Open Explorer – you should see the tab strip above the file list.
+echo 1. Open Explorer and verify the tab strip appears above the file list.
 echo 2. Use Ctrl+TAB to switch tabs.
-echo 3. Middle‑click a tab to close it.
+echo 3. Middle-click a tab to close it.
 echo 4. To uninstall, run:  %SystemRoot%\System32\regsvr32 /s /u "%TARGET_DIR%\QTTabBarLite.dll"
 echo ============================================================================
 

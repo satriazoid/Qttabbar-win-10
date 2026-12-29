@@ -39,10 +39,10 @@ Measured live on the build machine, 2026-12-29 (window client 1055 px wide):
 | Item | Value |
 |---|---|
 | Strip rect | top **189**, bottom **218** (height 29 px), left 162 |
-| DefView top | **218** — equals the strip bottom, zero overlap |
+| DefView top | **218** (= strip bottom), zero overlap |
 | Drift after 8 s of layout ticks | **none** (rect identical) |
 | Resize +80x40 then restore | **exact restore** (DefView bottom 571 -> 611 -> 571) |
-| Exports | **4** — DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer (objdump, 2026-12-29) |
+| Exports | **4**: DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer (objdump, 2026-12-29) |
 | DLL size (MinGW, static CRT) | **801.7 KB** (820,891 bytes, 2026-12-29) |
 
 Note: pixel values depend on frame size and DPI; the invariants are DefView top = strip bottom and zero drift across ticks and resizes.

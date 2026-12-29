@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================================
-rem QTTabBarLite — Package script (Phase 5)
+rem QTTabBarLite - Package script (Phase 5)
 rem ============================================================================
 rem Creates a distributable ZIP with DLL + config + docs.
 rem Requires: bin\QTTabBarLite.dll already built.
